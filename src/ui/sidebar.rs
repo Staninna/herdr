@@ -37,6 +37,8 @@ pub(crate) struct AgentPanelEntry {
     pub last_agent_state_change_seq: Option<u64>,
     pub state_labels: std::collections::HashMap<String, String>,
     pub tokens: std::collections::HashMap<String, String>,
+    pub worktree_branch: Option<String>,
+    pub worktree_diff: Option<crate::workspace::GitDiffStat>,
 }
 
 fn sidebar_section_heights(total_h: u16, split_ratio: f32) -> (u16, u16) {
@@ -177,6 +179,8 @@ fn collect_agent_panel_entries_with_runtimes(
                         last_agent_state_change_seq: detail.last_agent_state_change_seq,
                         state_labels: detail.state_labels,
                         tokens: detail.tokens,
+                        worktree_branch: detail.worktree_branch,
+                        worktree_diff: detail.worktree_diff,
                     }
                 })
         })
@@ -988,6 +992,22 @@ pub(super) fn render_sidebar(
     render_sidebar_toggle(app, frame, area, false, p);
 }
 
+/// Width of a rendered diff token; must stay in step with the `Diff` render arm
+/// below, since the allocator treats this token as fixed width.
+fn diff_token_width(diff: crate::workspace::GitDiffStat) -> usize {
+    if diff.added == 0 && diff.removed == 0 {
+        return if diff.files > 0 {
+            display_width(&format!("~{}", diff.files))
+        } else {
+            0
+        };
+    }
+
+    usize::from(diff.added > 0) * display_width(&format!("+{}", diff.added))
+        + usize::from(diff.removed > 0) * display_width(&format!("-{}", diff.removed))
+        + usize::from(diff.added > 0 && diff.removed > 0)
+}
+
 fn resolved_token_spans(
     resolved: &[ResolvedToken],
     state_icon: (&str, Style),
@@ -1007,6 +1027,7 @@ fn resolved_token_spans(
                     + usize::from(*behind > 0) * display_width(&format!("↓{behind}"))
                     + usize::from(*ahead > 0 && *behind > 0)
             }
+            ResolvedTokenKind::Diff(diff) => diff_token_width(*diff),
             _ => 0,
         })
         .collect::<Vec<_>>();
@@ -1150,6 +1171,34 @@ fn resolved_token_spans(
                     spans.push(Span::styled(
                         format!("↓{behind}"),
                         apply_token_style(Style::default().fg(p.red), token.style),
+                    ));
+                }
+            }
+            ResolvedTokenKind::Diff(diff) => {
+                if diff.added > 0 {
+                    spans.push(Span::styled(
+                        format!("+{}", diff.added),
+                        apply_token_style(Style::default().fg(p.green), token.style),
+                    ));
+                }
+                if diff.added > 0 && diff.removed > 0 {
+                    spans.push(Span::styled(
+                        " ",
+                        apply_token_style(Style::default(), token.style),
+                    ));
+                }
+                if diff.removed > 0 {
+                    spans.push(Span::styled(
+                        format!("-{}", diff.removed),
+                        apply_token_style(Style::default().fg(p.red), token.style),
+                    ));
+                }
+                // Untracked-only changes have no line counts; show the file count
+                // so the pane still reads as dirty.
+                if diff.added == 0 && diff.removed == 0 && diff.files > 0 {
+                    spans.push(Span::styled(
+                        format!("~{}", diff.files),
+                        apply_token_style(Style::default().fg(p.green), token.style),
                     ));
                 }
             }
@@ -1791,6 +1840,105 @@ rows = [[{ token = "git_status", fg = "#123456" }]]
         assert!(spans
             .iter()
             .all(|span| { span.style.fg == Some(ratatui::style::Color::Rgb(0x12, 0x34, 0x56)) }));
+    }
+
+    #[test]
+    fn diff_token_renders_signed_counts() {
+        let spans = resolved_token_spans(
+            &[ResolvedToken {
+                kind: ResolvedTokenKind::Diff(crate::workspace::GitDiffStat {
+                    added: 142,
+                    removed: 37,
+                    files: 8,
+                }),
+                style: crate::config::SidebarTokenStyle::default(),
+            }],
+            ("", Style::default()),
+            Style::default(),
+            Style::default(),
+            Style::default(),
+            Style::default(),
+            &crate::app::state::AppState::test_new().palette,
+            20,
+        );
+
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "+142 -37"
+        );
+    }
+
+    #[test]
+    fn untracked_only_diff_reports_a_file_count() {
+        let spans = resolved_token_spans(
+            &[ResolvedToken {
+                kind: ResolvedTokenKind::Diff(crate::workspace::GitDiffStat {
+                    added: 0,
+                    removed: 0,
+                    files: 3,
+                }),
+                style: crate::config::SidebarTokenStyle::default(),
+            }],
+            ("", Style::default()),
+            Style::default(),
+            Style::default(),
+            Style::default(),
+            Style::default(),
+            &crate::app::state::AppState::test_new().palette,
+            20,
+        );
+
+        assert_eq!(
+            spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>(),
+            "~3"
+        );
+    }
+
+    /// The width allocator's fixed/flexible classification uses `_ => 0` catch-all
+    /// arms, so an unregistered token silently gets a zero budget and vanishes.
+    /// This pins `Diff` as fixed width, surviving alongside a long flexible token.
+    #[test]
+    fn diff_token_is_fixed_width_and_survives_truncation() {
+        let spans = resolved_token_spans(
+            &[
+                ResolvedToken {
+                    kind: ResolvedTokenKind::Agent("an-agent-with-a-very-long-name".into()),
+                    style: crate::config::SidebarTokenStyle::default(),
+                },
+                ResolvedToken {
+                    kind: ResolvedTokenKind::Diff(crate::workspace::GitDiffStat {
+                        added: 12,
+                        removed: 3,
+                        files: 2,
+                    }),
+                    style: crate::config::SidebarTokenStyle::default(),
+                },
+            ],
+            ("", Style::default()),
+            Style::default(),
+            Style::default(),
+            Style::default(),
+            Style::default(),
+            &crate::app::state::AppState::test_new().palette,
+            14,
+        );
+
+        let rendered = spans
+            .iter()
+            .map(|span| span.content.as_ref())
+            .collect::<String>();
+
+        assert!(
+            rendered.contains("+12") && rendered.contains("-3"),
+            "diff token was dropped or truncated: {rendered:?}"
+        );
+        assert!(display_width(&rendered) <= 14, "overflowed: {rendered:?}");
     }
 
     #[test]

@@ -111,6 +111,18 @@ struct RecentAgentProcessExit {
     observed_at: Instant,
 }
 
+/// Git identity of a terminal's current working directory.
+///
+/// Shared runtime fact, not presentation: this is what the checkout *is*, and it
+/// is exposed on the JSON API alongside `cwd`. How (or whether) a client draws it
+/// is the client's business.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TerminalGitStatus {
+    pub branch: Option<String>,
+    pub is_linked_worktree: bool,
+    pub diff: Option<crate::workspace::GitDiffStat>,
+}
+
 /// Pure state for a server-owned terminal.
 ///
 /// During the migration this is still one-to-one with a pane-backed PTY, but
@@ -119,6 +131,11 @@ struct RecentAgentProcessExit {
 pub struct TerminalState {
     pub id: TerminalId,
     pub cwd: PathBuf,
+    /// Git identity of `cwd`, refreshed off-thread by the git status pass.
+    ///
+    /// Derived, never persisted: a stale branch or diff restored from a session
+    /// snapshot would be worse than showing nothing until the first refresh.
+    pub git: Option<TerminalGitStatus>,
     pub detected_agent: Option<Agent>,
     pub fallback_state: AgentState,
     fallback_visible_blocker: bool,
@@ -152,6 +169,7 @@ impl TerminalState {
         Self {
             id,
             cwd,
+            git: None,
             detected_agent: None,
             fallback_state: AgentState::Unknown,
             fallback_visible_blocker: false,

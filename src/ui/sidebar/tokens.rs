@@ -21,6 +21,7 @@ pub(super) enum ResolvedTokenKind {
     TerminalTitle(String),
     Branch(String),
     GitStatus { ahead: usize, behind: usize },
+    Diff(crate::workspace::GitDiffStat),
     Custom(String),
 }
 
@@ -73,6 +74,14 @@ pub(super) fn agent_rows(
                             .terminal_title_stripped
                             .clone()
                             .map(ResolvedTokenKind::TerminalTitle),
+                        AgentSidebarToken::Branch => {
+                            entry.worktree_branch.clone().map(ResolvedTokenKind::Branch)
+                        }
+                        // A clean tree renders nothing rather than `+0 -0`.
+                        AgentSidebarToken::Diff => entry
+                            .worktree_diff
+                            .filter(|diff| !diff.is_empty())
+                            .map(ResolvedTokenKind::Diff),
                         AgentSidebarToken::Custom(name) => entry
                             .tokens
                             .get(name)
@@ -143,7 +152,10 @@ pub(super) fn space_rows(
 
 pub(super) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
     if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
+        || matches!(
+            current.kind,
+            ResolvedTokenKind::GitStatus { .. } | ResolvedTokenKind::Diff(_)
+        )
     {
         " "
     } else {
@@ -175,6 +187,8 @@ mod tests {
             last_agent_state_change_seq: None,
             state_labels: std::collections::HashMap::new(),
             tokens: std::collections::HashMap::new(),
+            worktree_branch: None,
+            worktree_diff: None,
         }
     }
 
@@ -282,6 +296,71 @@ mod tests {
             agent_rows(&config, &pi, "working"),
             vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Workspace(
                 "repo".into()
+            ))]]
+        );
+    }
+
+    #[test]
+    fn worktree_branch_and_diff_render_for_a_pane_in_a_worktree() {
+        let mut entry = entry();
+        entry.worktree_branch = Some("wt/fix-focus".into());
+        entry.worktree_diff = Some(crate::workspace::GitDiffStat {
+            added: 142,
+            removed: 37,
+            files: 8,
+        });
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![AgentSidebarToken::Branch, AgentSidebarToken::Diff]],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            agent_rows(&config, &entry, "working"),
+            vec![vec![
+                ResolvedToken::unstyled(ResolvedTokenKind::Branch("wt/fix-focus".into())),
+                ResolvedToken::unstyled(ResolvedTokenKind::Diff(crate::workspace::GitDiffStat {
+                    added: 142,
+                    removed: 37,
+                    files: 8,
+                })),
+            ]]
+        );
+    }
+
+    #[test]
+    fn pane_outside_a_worktree_elides_the_whole_git_row() {
+        let config = AgentsSidebarConfig {
+            rows: vec![
+                vec![AgentSidebarToken::Branch, AgentSidebarToken::Diff],
+                vec![AgentSidebarToken::Agent],
+            ],
+            ..Default::default()
+        };
+
+        // entry() leaves worktree_branch/worktree_diff unset, matching a pane
+        // whose cwd is not a linked worktree.
+        assert_eq!(
+            agent_rows(&config, &entry(), "working"),
+            vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Agent(
+                "pi".into()
+            ))]]
+        );
+    }
+
+    #[test]
+    fn clean_worktree_renders_no_diff_token() {
+        let mut entry = entry();
+        entry.worktree_branch = Some("wt/clean".into());
+        entry.worktree_diff = Some(crate::workspace::GitDiffStat::default());
+        let config = AgentsSidebarConfig {
+            rows: vec![vec![AgentSidebarToken::Branch, AgentSidebarToken::Diff]],
+            ..Default::default()
+        };
+
+        assert_eq!(
+            agent_rows(&config, &entry, "working"),
+            vec![vec![ResolvedToken::unstyled(ResolvedTokenKind::Branch(
+                "wt/clean".into()
             ))]]
         );
     }

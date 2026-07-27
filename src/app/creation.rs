@@ -452,6 +452,18 @@ impl App {
             foreground_cwd: ws.tabs[tab_idx]
                 .foreground_cwd_for_pane(pane_id, &self.terminal_runtimes)
                 .map(|cwd| cwd.display().to_string()),
+            git: terminal
+                .git
+                .as_ref()
+                .map(|git| crate::api::schema::PaneGitInfo {
+                    branch: git.branch.clone(),
+                    is_linked_worktree: git.is_linked_worktree,
+                    diff: git.diff.map(|diff| crate::api::schema::PaneGitDiffInfo {
+                        added: diff.added,
+                        removed: diff.removed,
+                        files: diff.files,
+                    }),
+                }),
             label: terminal.manual_label.clone(),
             agent: terminal.effective_agent_label().map(str::to_string),
             title: presentation.title,

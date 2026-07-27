@@ -16,6 +16,7 @@ use super::{
 pub struct GitStatusRefreshDemand {
     pub branch: bool,
     pub ahead_behind: bool,
+    pub diff: bool,
 }
 
 impl GitStatusRefreshDemand {
@@ -23,10 +24,11 @@ impl GitStatusRefreshDemand {
     pub const ALL: Self = Self {
         branch: true,
         ahead_behind: true,
+        diff: true,
     };
 
     pub fn is_empty(self) -> bool {
-        !self.branch && !self.ahead_behind
+        !self.branch && !self.ahead_behind && !self.diff
     }
 }
 
@@ -101,6 +103,7 @@ pub fn git_status_snapshot_for_cwd_with_demand(
             branch: None,
             ahead_behind: None,
             space: None,
+            diff: None,
         };
         return (
             snapshot.clone(),
@@ -113,6 +116,12 @@ pub fn git_status_snapshot_for_cwd_with_demand(
     };
     let space = git_space_metadata_from_info(&info);
     let auto_label = space.label.clone();
+    // Recomputed on every demanded pass rather than cached: the fingerprint below
+    // tracks HEAD and upstream, neither of which moves when a file is edited.
+    let diff = demand
+        .diff
+        .then(|| super::diff::git_uncommitted_diff_stat(&info.repo_root))
+        .flatten();
 
     if !demand.ahead_behind {
         let branch = demand
@@ -130,6 +139,7 @@ pub fn git_status_snapshot_for_cwd_with_demand(
                 branch,
                 ahead_behind: None,
                 space: Some(space),
+                diff,
             },
             None,
         );
@@ -142,6 +152,7 @@ pub fn git_status_snapshot_for_cwd_with_demand(
                 branch: None,
                 ahead_behind: None,
                 space: Some(space),
+                diff,
             },
             None,
         );
@@ -154,6 +165,7 @@ pub fn git_status_snapshot_for_cwd_with_demand(
             branch,
             ahead_behind: cached.snapshot.ahead_behind,
             space: Some(space),
+            diff,
         };
         return (
             snapshot.clone(),
@@ -174,6 +186,7 @@ pub fn git_status_snapshot_for_cwd_with_demand(
         branch,
         ahead_behind,
         space: Some(space),
+        diff,
     };
     (
         snapshot.clone(),
@@ -413,6 +426,7 @@ mod tests {
             GitStatusRefreshDemand {
                 branch: true,
                 ahead_behind: false,
+                diff: false,
             },
         );
 
@@ -436,6 +450,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((2, 1)),
                 space: git_space_metadata(&root),
+                diff: None,
             },
         };
 
@@ -461,6 +476,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((4, 0)),
                 space: git_space_metadata(&root),
+                diff: None,
             },
         };
         std::fs::write(root.join(".git/HEAD"), "ref: refs/heads/feature\n").unwrap();
@@ -496,6 +512,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((0, 3)),
                 space: git_space_metadata(&root),
+                diff: None,
             },
         };
         std::fs::write(root.join(".git/config"), "").unwrap();

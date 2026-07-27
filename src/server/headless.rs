@@ -5825,7 +5825,9 @@ next_tab = ""
                 branch: None,
                 ahead_behind: None,
                 space: None,
+                diff: None,
             }],
+            terminal_results: Vec::new(),
             cache_updates: Vec::new(),
         });
 
@@ -5851,7 +5853,9 @@ next_tab = ""
                 branch: Some("changed".into()),
                 ahead_behind: None,
                 space: None,
+                diff: None,
             }],
+            terminal_results: Vec::new(),
             cache_updates: Vec::new(),
         });
 

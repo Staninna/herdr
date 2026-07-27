@@ -2,20 +2,33 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Instant;
 
-use super::{App, GIT_REMOTE_STATUS_REFRESH_INTERVAL, GIT_REPO_DISCOVERY_REFRESH_INTERVAL};
+use super::{
+    App, GIT_DIFF_REFRESH_INTERVAL, GIT_REMOTE_STATUS_REFRESH_INTERVAL,
+    GIT_REPO_DISCOVERY_REFRESH_INTERVAL,
+};
 use crate::events::AppEvent;
+use crate::terminal::{TerminalGitStatus, TerminalId};
 use crate::workspace::{GitStatusCacheEntry, GitStatusRefreshDemand, WorkspaceGitStatus};
+
+/// What a refresh result is applied to. Workspaces and terminals share the job
+/// pipeline so two panes and a workspace on one checkout cost a single git pass.
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum GitRefreshTargetId {
+    Workspace(String),
+    Terminal(TerminalId),
+}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceGitRefreshItem {
-    workspace_id: String,
+    target: GitRefreshTargetId,
     resolved_identity_cwd: PathBuf,
     cache_key_hint: Option<PathBuf>,
+    demand: GitStatusRefreshDemand,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceGitRefreshTarget {
-    workspace_id: String,
+    target: GitRefreshTargetId,
     resolved_identity_cwd: PathBuf,
 }
 
@@ -24,11 +37,23 @@ struct WorkspaceGitRefreshJob {
     cache_key: PathBuf,
     cached: Option<GitStatusCacheEntry>,
     targets: Vec<WorkspaceGitRefreshTarget>,
+    /// Union of the demands of every target sharing this checkout.
+    demand: GitStatusRefreshDemand,
+}
+
+/// A terminal's refreshed git identity. `None` status means the cwd is not a
+/// git checkout.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TerminalGitRefreshResult {
+    pub terminal_id: TerminalId,
+    pub cwd: PathBuf,
+    pub status: Option<TerminalGitStatus>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct WorkspaceGitRefreshOutput {
     results: Vec<WorkspaceGitStatus>,
+    terminal_results: Vec<TerminalGitRefreshResult>,
     cache_updates: Vec<(PathBuf, GitStatusCacheEntry)>,
 }
 
@@ -45,9 +70,28 @@ impl App {
         let refresh_repo_discovery = self.git_identity_refresh_requested
             || now.saturating_duration_since(self.last_git_repo_discovery_refresh)
                 >= GIT_REPO_DISCOVERY_REFRESH_INTERVAL;
-        let workspaces = self.workspace_git_refresh_items(refresh_repo_discovery);
 
-        if workspaces.is_empty() {
+        let mut demand = self.git_refresh_demand();
+        if self.git_identity_refresh_requested {
+            demand.branch = true;
+        }
+
+        // Working-tree diffs run on their own slower tick; everything else stays
+        // on the remote-status interval.
+        let pane_demand = self.pane_git_refresh_demand();
+        let refresh_diff = pane_demand.diff
+            && (self.git_identity_refresh_requested
+                || now.saturating_duration_since(self.last_git_diff_refresh)
+                    >= GIT_DIFF_REFRESH_INTERVAL);
+        let pane_demand = GitStatusRefreshDemand {
+            diff: refresh_diff,
+            ..pane_demand
+        };
+
+        let mut items = self.workspace_git_refresh_items(refresh_repo_discovery, demand);
+        items.extend(self.pane_git_refresh_items(refresh_repo_discovery, pane_demand));
+
+        if items.is_empty() {
             self.last_git_remote_status_refresh = now;
             self.git_identity_refresh_requested = false;
             return;
@@ -56,19 +100,18 @@ impl App {
         self.git_refresh_in_flight = true;
         let event_tx = self.event_tx.clone();
         let cache = self.git_status_cache.clone();
-        let mut demand = self.git_refresh_demand();
-        if self.git_identity_refresh_requested {
-            demand.branch = true;
-        }
         self.git_identity_refresh_requested = false;
         if refresh_repo_discovery {
             self.last_git_repo_discovery_refresh = now;
         }
+        if refresh_diff {
+            self.last_git_diff_refresh = now;
+        }
         std::thread::spawn(move || {
-            let output =
-                refresh_workspace_git_statuses_with_cache_and_demand(workspaces, &cache, demand);
+            let output = refresh_workspace_git_statuses_with_cache_and_demand(items, &cache);
             let _ = event_tx.blocking_send(AppEvent::GitStatusRefreshed {
                 results: output.results,
+                terminal_results: output.terminal_results,
                 cache_updates: output.cache_updates,
             });
         });
@@ -93,10 +136,12 @@ impl App {
     }
 
     pub(crate) fn git_refresh_deadline(&self) -> Option<Instant> {
+        let has_demand =
+            !self.git_refresh_demand().is_empty() || !self.pane_git_refresh_demand().is_empty();
         (!self.git_refresh_in_flight
             && !self.state.workspaces.is_empty()
-            && (self.git_identity_refresh_requested || !self.git_refresh_demand().is_empty()))
-        .then_some(self.last_git_remote_status_refresh + GIT_REMOTE_STATUS_REFRESH_INTERVAL)
+            && (self.git_identity_refresh_requested || has_demand))
+            .then_some(self.last_git_remote_status_refresh + GIT_REMOTE_STATUS_REFRESH_INTERVAL)
     }
 
     fn git_refresh_demand(&self) -> GitStatusRefreshDemand {
@@ -111,10 +156,29 @@ impl App {
         demand
     }
 
+    /// Per-pane git work is gated the same way space git work is: nothing runs
+    /// unless a configured agent row actually renders it.
+    fn pane_git_refresh_demand(&self) -> GitStatusRefreshDemand {
+        let mut demand = GitStatusRefreshDemand::default();
+        for token in self.state.sidebar_agents.all_rows().flatten() {
+            match token.parts().0 {
+                crate::config::AgentSidebarToken::Branch => demand.branch = true,
+                crate::config::AgentSidebarToken::Diff => demand.diff = true,
+                _ => {}
+            }
+        }
+        demand
+    }
+
     fn workspace_git_refresh_items(
         &self,
         refresh_repo_discovery: bool,
+        demand: GitStatusRefreshDemand,
     ) -> Vec<WorkspaceGitRefreshItem> {
+        if demand.is_empty() && !self.git_identity_refresh_requested {
+            return Vec::new();
+        }
+
         self.state
             .workspaces
             .iter()
@@ -124,12 +188,49 @@ impl App {
                 let cache_key_hint = (!refresh_repo_discovery && ws.cached_identity_cwd == cwd)
                     .then(|| ws.cached_git_status_key.clone());
                 Some(WorkspaceGitRefreshItem {
-                    workspace_id: ws.id.clone(),
+                    target: GitRefreshTargetId::Workspace(ws.id.clone()),
                     resolved_identity_cwd: cwd,
                     cache_key_hint,
+                    demand,
                 })
             })
             .collect()
+    }
+
+    fn pane_git_refresh_items(
+        &self,
+        refresh_repo_discovery: bool,
+        demand: GitStatusRefreshDemand,
+    ) -> Vec<WorkspaceGitRefreshItem> {
+        if demand.is_empty() {
+            return Vec::new();
+        }
+
+        let mut items = self
+            .state
+            .terminals
+            .values()
+            .filter(|terminal| terminal.cwd.is_absolute())
+            .map(|terminal| {
+                let cache_key_hint = (!refresh_repo_discovery)
+                    .then(|| crate::workspace::git_status_cache_key(&terminal.cwd))
+                    .flatten();
+                WorkspaceGitRefreshItem {
+                    target: GitRefreshTargetId::Terminal(terminal.id.clone()),
+                    resolved_identity_cwd: terminal.cwd.clone(),
+                    cache_key_hint,
+                    demand,
+                }
+            })
+            .collect::<Vec<_>>();
+
+        // HashMap iteration order is arbitrary; keep jobs deterministic so tests
+        // and dedupe behaviour do not depend on it.
+        items.sort_by_key(|item| match &item.target {
+            GitRefreshTargetId::Terminal(id) => id.to_string(),
+            GitRefreshTargetId::Workspace(id) => id.clone(),
+        });
+        items
     }
 }
 
@@ -146,11 +247,14 @@ fn deduplicate_git_refresh_items(
                 .unwrap_or_else(|| item.resolved_identity_cwd.clone())
         });
         let target = WorkspaceGitRefreshTarget {
-            workspace_id: item.workspace_id,
+            target: item.target,
             resolved_identity_cwd: item.resolved_identity_cwd,
         };
         if let Some(&index) = indexes.get(&cache_key) {
             jobs[index].targets.push(target);
+            // One git pass serves every target on this checkout, so it has to
+            // satisfy the union of what they each asked for.
+            jobs[index].demand = union_demand(jobs[index].demand, item.demand);
             continue;
         }
 
@@ -160,21 +264,31 @@ fn deduplicate_git_refresh_items(
             cache_key,
             cached,
             targets: vec![target],
+            demand: item.demand,
         });
     }
 
     jobs
 }
 
+fn union_demand(a: GitStatusRefreshDemand, b: GitStatusRefreshDemand) -> GitStatusRefreshDemand {
+    GitStatusRefreshDemand {
+        branch: a.branch || b.branch,
+        ahead_behind: a.ahead_behind || b.ahead_behind,
+        diff: a.diff || b.diff,
+    }
+}
+
 fn refresh_workspace_git_statuses_with_cache_and_demand(
     items: Vec<WorkspaceGitRefreshItem>,
     cache: &HashMap<PathBuf, GitStatusCacheEntry>,
-    demand: GitStatusRefreshDemand,
 ) -> WorkspaceGitRefreshOutput {
     let mut results = Vec::new();
+    let mut terminal_results = Vec::new();
     let mut cache_updates = Vec::new();
 
     for job in deduplicate_git_refresh_items(items, cache) {
+        let demand = job.demand;
         let (snapshot, cache_entry) = crate::workspace::git_status_snapshot_for_cwd_with_demand(
             &job.cache_key,
             job.cached.as_ref(),
@@ -183,18 +297,34 @@ fn refresh_workspace_git_statuses_with_cache_and_demand(
         if let Some(cache_entry) = cache_entry {
             cache_updates.push((job.cache_key.clone(), cache_entry));
         }
-        results.extend(job.targets.into_iter().map(move |target| {
-            snapshot.clone().into_workspace_status(
-                target.workspace_id,
-                target.resolved_identity_cwd,
-                job.cache_key.clone(),
-                demand,
-            )
-        }));
+        for target in job.targets {
+            match target.target {
+                GitRefreshTargetId::Workspace(workspace_id) => {
+                    results.push(snapshot.clone().into_workspace_status(
+                        workspace_id,
+                        target.resolved_identity_cwd,
+                        job.cache_key.clone(),
+                        demand,
+                    ));
+                }
+                GitRefreshTargetId::Terminal(terminal_id) => {
+                    terminal_results.push(TerminalGitRefreshResult {
+                        terminal_id,
+                        cwd: target.resolved_identity_cwd,
+                        status: snapshot.space.as_ref().map(|space| TerminalGitStatus {
+                            branch: snapshot.branch.clone(),
+                            is_linked_worktree: space.is_linked_worktree,
+                            diff: snapshot.diff,
+                        }),
+                    });
+                }
+            }
+        }
     }
 
     WorkspaceGitRefreshOutput {
         results,
+        terminal_results,
         cache_updates,
     }
 }
@@ -222,18 +352,19 @@ mod tests {
         let output = refresh_workspace_git_statuses_with_cache_and_demand(
             vec![
                 WorkspaceGitRefreshItem {
-                    workspace_id: "one".into(),
+                    target: GitRefreshTargetId::Workspace("one".into()),
                     resolved_identity_cwd: nested.clone(),
                     cache_key_hint: None,
+                    demand: GitStatusRefreshDemand::ALL,
                 },
                 WorkspaceGitRefreshItem {
-                    workspace_id: "two".into(),
+                    target: GitRefreshTargetId::Workspace("two".into()),
                     resolved_identity_cwd: other.clone(),
                     cache_key_hint: None,
+                    demand: GitStatusRefreshDemand::ALL,
                 },
             ],
             &HashMap::new(),
-            GitStatusRefreshDemand::ALL,
         );
 
         assert_eq!(output.cache_updates.len(), 1);
@@ -259,7 +390,7 @@ mod tests {
         ws.tabs.clear();
         app.state.workspaces.push(ws);
 
-        let items = app.workspace_git_refresh_items(false);
+        let items = app.workspace_git_refresh_items(false, GitStatusRefreshDemand::ALL);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].resolved_identity_cwd, cwd);
@@ -278,7 +409,7 @@ mod tests {
         ws.tabs.clear();
         app.state.workspaces.push(ws);
 
-        let items = app.workspace_git_refresh_items(false);
+        let items = app.workspace_git_refresh_items(false, GitStatusRefreshDemand::ALL);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].cache_key_hint, Some(cache_key));
@@ -295,7 +426,7 @@ mod tests {
         ws.tabs.clear();
         app.state.workspaces.push(ws);
 
-        let items = app.workspace_git_refresh_items(true);
+        let items = app.workspace_git_refresh_items(true, GitStatusRefreshDemand::ALL);
 
         assert_eq!(items.len(), 1);
         assert_eq!(items[0].cache_key_hint, None);
@@ -344,6 +475,7 @@ mod tests {
                 GitStatusRefreshDemand {
                     branch: true,
                     ahead_behind: false,
+                    diff: false,
                 },
             ),
             (
@@ -351,6 +483,7 @@ mod tests {
                 GitStatusRefreshDemand {
                     branch: false,
                     ahead_behind: true,
+                    diff: false,
                 },
             ),
         ];
@@ -454,6 +587,7 @@ mod tests {
 
         app.handle_internal_event(AppEvent::GitStatusRefreshed {
             results: Vec::new(),
+            terminal_results: Vec::new(),
             cache_updates: Vec::new(),
         });
 
@@ -466,6 +600,117 @@ mod tests {
             .git_refresh_deadline()
             .expect("refresh should be due once a workspace exists");
         assert!(deadline <= Instant::now());
+    }
+
+    #[test]
+    fn pane_git_demand_matches_agent_sidebar_rows() {
+        let cases = [
+            (
+                crate::config::AgentSidebarToken::Agent,
+                GitStatusRefreshDemand::default(),
+            ),
+            (
+                crate::config::AgentSidebarToken::Branch,
+                GitStatusRefreshDemand {
+                    branch: true,
+                    ahead_behind: false,
+                    diff: false,
+                },
+            ),
+            (
+                crate::config::AgentSidebarToken::Diff,
+                GitStatusRefreshDemand {
+                    branch: false,
+                    ahead_behind: false,
+                    diff: true,
+                },
+            ),
+        ];
+
+        for (token, expected) in cases {
+            let mut config = crate::config::Config::default();
+            config.ui.sidebar.agents.rows = vec![vec![token.clone()]];
+            config.ui.sidebar.spaces.rows = vec![vec![crate::config::SpaceSidebarToken::Workspace]];
+            let app = test_app(&config);
+
+            assert_eq!(app.pane_git_refresh_demand(), expected, "token: {token:?}");
+        }
+    }
+
+    #[test]
+    fn pane_git_demand_sees_per_agent_row_overrides() {
+        let mut config = crate::config::Config::default();
+        config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
+        config.ui.sidebar.agents.rows_by_agent.insert(
+            "pi".into(),
+            vec![vec![crate::config::AgentSidebarToken::Diff]],
+        );
+        let app = test_app(&config);
+
+        assert!(app.pane_git_refresh_demand().diff);
+    }
+
+    #[test]
+    fn no_pane_git_work_without_a_configured_agent_token() {
+        let mut config = crate::config::Config::default();
+        config.ui.sidebar.agents.rows = vec![vec![crate::config::AgentSidebarToken::Agent]];
+        let app = test_app(&config);
+
+        assert!(app.pane_git_refresh_demand().is_empty());
+        assert!(app
+            .pane_git_refresh_items(false, app.pane_git_refresh_demand())
+            .is_empty());
+    }
+
+    #[test]
+    fn workspace_and_pane_targets_on_one_checkout_share_a_single_git_pass() {
+        let repo = std::env::temp_dir().join(format!(
+            "herdr-git-refresh-shared-{}-{}",
+            std::process::id(),
+            line!()
+        ));
+        let nested = repo.join("nested");
+        std::fs::create_dir_all(&nested).expect("create nested dir");
+        std::process::Command::new("git")
+            .arg("-C")
+            .arg(&repo)
+            .arg("init")
+            .output()
+            .expect("run git init");
+
+        let output = refresh_workspace_git_statuses_with_cache_and_demand(
+            vec![
+                WorkspaceGitRefreshItem {
+                    target: GitRefreshTargetId::Workspace("ws".into()),
+                    resolved_identity_cwd: repo.clone(),
+                    cache_key_hint: None,
+                    demand: GitStatusRefreshDemand {
+                        branch: true,
+                        ahead_behind: true,
+                        diff: false,
+                    },
+                },
+                WorkspaceGitRefreshItem {
+                    target: GitRefreshTargetId::Terminal(crate::terminal::TerminalId::alloc()),
+                    resolved_identity_cwd: nested.clone(),
+                    cache_key_hint: None,
+                    demand: GitStatusRefreshDemand {
+                        branch: true,
+                        ahead_behind: false,
+                        diff: true,
+                    },
+                },
+            ],
+            &HashMap::new(),
+        );
+
+        // One checkout, one git pass, but both target kinds get a result.
+        assert_eq!(output.cache_updates.len(), 1);
+        assert_eq!(output.results.len(), 1);
+        assert_eq!(output.terminal_results.len(), 1);
+        assert_eq!(output.terminal_results[0].cwd, nested);
+
+        let _ = std::fs::remove_dir_all(repo);
     }
 
     fn test_app(config: &crate::config::Config) -> super::super::App {

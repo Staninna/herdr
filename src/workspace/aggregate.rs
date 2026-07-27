@@ -23,6 +23,11 @@ pub struct PaneDetail {
     pub last_agent_state_change_seq: Option<u64>,
     pub state_labels: HashMap<String, String>,
     pub tokens: HashMap<String, String>,
+    /// Branch of this pane's own checkout, populated only when that checkout is
+    /// a linked worktree — a pane sitting in the main checkout already shows the
+    /// workspace's branch in the spaces section.
+    pub worktree_branch: Option<String>,
+    pub worktree_diff: Option<crate::workspace::GitDiffStat>,
 }
 
 impl Tab {
@@ -56,6 +61,7 @@ impl Tab {
                     .effective_display_agent()
                     .unwrap_or_else(|| fallback_agent_label.clone());
                 let presentation = terminal.effective_presentation();
+                let worktree_git = terminal.git.as_ref().filter(|git| git.is_linked_worktree);
                 Some(PaneDetail {
                     pane_id: *id,
                     tab_idx,
@@ -74,6 +80,8 @@ impl Tab {
                     last_agent_state_change_seq: terminal.last_agent_state_change_seq,
                     state_labels: presentation.state_labels,
                     tokens: terminal.metadata_tokens.values(),
+                    worktree_branch: worktree_git.and_then(|git| git.branch.clone()),
+                    worktree_diff: worktree_git.and_then(|git| git.diff),
                 })
             })
             .collect()

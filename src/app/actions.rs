@@ -2660,6 +2660,48 @@ fn is_trailing_token_wrapper(ch: char) -> bool {
 // ---------------------------------------------------------------------------
 
 impl AppState {
+    /// Apply refreshed per-terminal git identity, returning the panes whose
+    /// value actually moved so the caller can emit `pane.updated` for them.
+    pub fn apply_terminal_git_statuses(
+        &mut self,
+        results: Vec<crate::app::TerminalGitRefreshResult>,
+    ) -> Vec<(usize, PaneId)> {
+        let mut changed_terminals = Vec::new();
+
+        for result in results {
+            let Some(terminal) = self.terminals.get_mut(&result.terminal_id) else {
+                continue;
+            };
+            // The pane may have moved on while the refresh thread was running;
+            // a result for an old cwd must not overwrite the new one.
+            if terminal.cwd != result.cwd {
+                continue;
+            }
+            if terminal.git == result.status {
+                continue;
+            }
+            terminal.git = result.status;
+            changed_terminals.push(result.terminal_id);
+        }
+
+        if changed_terminals.is_empty() {
+            return Vec::new();
+        }
+
+        self.workspaces
+            .iter()
+            .enumerate()
+            .flat_map(|(ws_idx, ws)| {
+                ws.tabs
+                    .iter()
+                    .flat_map(|tab| tab.panes.iter())
+                    .filter(|(_, pane)| changed_terminals.contains(&pane.attached_terminal_id))
+                    .map(|(pane_id, _)| (ws_idx, *pane_id))
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    }
+
     pub fn apply_workspace_git_statuses(
         &mut self,
         terminal_runtimes: &crate::terminal::TerminalRuntimeRegistry,
@@ -2917,15 +2959,21 @@ impl AppState {
                 };
                 if terminal.cwd != cwd {
                     terminal.cwd = cwd;
+                    // The cached git identity belongs to the old cwd; drop it
+                    // rather than show another checkout's branch until the next
+                    // refresh lands.
+                    terminal.git = None;
                     self.mark_session_dirty();
                 }
                 Vec::new()
             }
             AppEvent::GitStatusRefreshed {
                 results,
+                terminal_results,
                 cache_updates,
             } => {
                 let _ = results;
+                let _ = terminal_results;
                 let _ = cache_updates;
                 Vec::new()
             }
@@ -4019,6 +4067,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((2, 1)),
                 space: None,
+                diff: None,
             }],
         );
 
@@ -4048,6 +4097,7 @@ mod tests {
                 branch: Some("main".into()),
                 ahead_behind: Some((0, 1)),
                 space: None,
+                diff: None,
             }],
         );
 
@@ -4074,11 +4124,13 @@ mod tests {
                 demand: crate::workspace::GitStatusRefreshDemand {
                     branch: false,
                     ahead_behind: true,
+                    diff: false,
                 },
                 auto_label: "one".into(),
                 branch: Some("new".into()),
                 ahead_behind: None,
                 space: None,
+                diff: None,
             }],
         );
 
@@ -4106,6 +4158,7 @@ mod tests {
                 branch: None,
                 ahead_behind: None,
                 space: None,
+                diff: None,
             }],
         );
 
@@ -4140,6 +4193,7 @@ mod tests {
                     repo_root: "/other/repo".into(),
                     is_linked_worktree: false,
                 }),
+                diff: None,
             }],
         );
 

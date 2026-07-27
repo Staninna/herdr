@@ -757,6 +757,60 @@
           ],
           "type": "string"
         },
+        "PaneGitDiffInfo": {
+          "description": "Uncommitted working-tree change counts for that checkout.",
+          "properties": {
+            "added": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "files": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "removed": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "files"
+          ],
+          "type": "object"
+        },
+        "PaneGitInfo": {
+          "description": "Git identity of a pane's current working directory.",
+          "properties": {
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diff": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/PaneGitDiffInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "is_linked_worktree": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "is_linked_worktree"
+          ],
+          "type": "object"
+        },
         "PaneInfo": {
           "properties": {
             "agent": {
@@ -797,6 +851,16 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "git": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/event/$defs/PaneGitInfo"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "label": {
@@ -7327,6 +7391,60 @@
           ],
           "type": "object"
         },
+        "PaneGitDiffInfo": {
+          "description": "Uncommitted working-tree change counts for that checkout.",
+          "properties": {
+            "added": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "files": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            },
+            "removed": {
+              "format": "uint",
+              "minimum": 0,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "added",
+            "removed",
+            "files"
+          ],
+          "type": "object"
+        },
+        "PaneGitInfo": {
+          "description": "Git identity of a pane's current working directory.",
+          "properties": {
+            "branch": {
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "diff": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PaneGitDiffInfo"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "is_linked_worktree": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "is_linked_worktree"
+          ],
+          "type": "object"
+        },
         "PaneInfo": {
           "properties": {
             "agent": {
@@ -7367,6 +7485,16 @@
               "type": [
                 "string",
                 "null"
+              ]
+            },
+            "git": {
+              "anyOf": [
+                {
+                  "$ref": "#/schemas/success_response/$defs/PaneGitInfo"
+                },
+                {
+                  "type": "null"
+                }
               ]
             },
             "label": {

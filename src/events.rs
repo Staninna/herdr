@@ -141,6 +141,7 @@ pub enum AppEvent {
     /// Background git status refresh completed for workspaces.
     GitStatusRefreshed {
         results: Vec<WorkspaceGitStatus>,
+        terminal_results: Vec<crate::app::TerminalGitRefreshResult>,
         cache_updates: Vec<(std::path::PathBuf, GitStatusCacheEntry)>,
     },
     /// A plugin action or event command finished.

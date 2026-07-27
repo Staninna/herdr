@@ -25,7 +25,8 @@ pub(crate) use self::{git::git_status_snapshot_for_cwd_with_demand, tab::MovedPa
 pub use self::{
     git::{
         derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_space_metadata,
-        git_status_cache_key, GitSpaceMetadata, GitStatusCacheEntry, GitStatusRefreshDemand,
+        git_status_cache_key, GitDiffStat, GitSpaceMetadata, GitStatusCacheEntry,
+        GitStatusRefreshDemand,
     },
     tab::{NewPane, Tab},
 };
@@ -49,6 +50,7 @@ pub struct WorkspaceGitStatus {
     pub branch: Option<String>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
+    pub diff: Option<GitDiffStat>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +59,10 @@ pub struct WorkspaceGitStatusSnapshot {
     pub branch: Option<String>,
     pub ahead_behind: Option<(usize, usize)>,
     pub space: Option<GitSpaceMetadata>,
+    /// Uncommitted working-tree changes. Never fingerprint-cached: the
+    /// fingerprint tracks HEAD and upstream, which do not move when a file is
+    /// edited, so this is recomputed whenever `demand.diff` is set.
+    pub diff: Option<GitDiffStat>,
 }
 
 pub(crate) fn discover_workspace_git_identity(
@@ -91,6 +97,7 @@ impl WorkspaceGitStatusSnapshot {
             branch: self.branch,
             ahead_behind: self.ahead_behind,
             space: self.space,
+            diff: self.diff,
         }
     }
 }

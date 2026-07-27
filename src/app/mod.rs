@@ -40,6 +40,9 @@ pub(crate) const SELECTION_AUTOSCROLL_INTERVAL: Duration = Duration::from_millis
 const RESIZE_POLL_INTERVAL: Duration = Duration::from_millis(100);
 const GIT_REMOTE_STATUS_REFRESH_INTERVAL: Duration = Duration::from_millis(1500);
 const GIT_REPO_DISCOVERY_REFRESH_INTERVAL: Duration = Duration::from_secs(5 * 60);
+// Working-tree diffs cannot be fingerprint-cached, so every demanded pass shells
+// out. Slower than the remote-status tick to keep that cost bounded.
+const GIT_DIFF_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const AUTO_UPDATE_CHECK_INTERVAL: Duration = Duration::from_secs(30 * 60);
 const PENDING_AGENT_RESUME_THEME_WAIT: Duration = Duration::from_millis(750);
 const SESSION_SAVE_DEBOUNCE: Duration = Duration::from_secs(5);
@@ -60,6 +63,7 @@ use tracing::info;
 use crate::config::Config;
 use crate::events::AppEvent;
 
+pub use git_refresh::TerminalGitRefreshResult;
 pub use state::{AppState, Mode, ToastKind, ViewState};
 
 pub(crate) fn load_plugin_manifest(
@@ -113,6 +117,7 @@ pub struct App {
     pub(crate) last_api_notification_at: Option<Instant>,
     pub(crate) last_git_remote_status_refresh: Instant,
     pub(crate) last_git_repo_discovery_refresh: Instant,
+    pub(crate) last_git_diff_refresh: Instant,
     pub(crate) git_refresh_in_flight: bool,
     pub(crate) git_refresh_due_after_in_flight: bool,
     pub(crate) git_identity_refresh_requested: bool,
@@ -741,6 +746,7 @@ impl App {
             event_rx,
             last_git_remote_status_refresh: Instant::now() - GIT_REMOTE_STATUS_REFRESH_INTERVAL,
             last_git_repo_discovery_refresh: Instant::now(),
+            last_git_diff_refresh: Instant::now() - GIT_DIFF_REFRESH_INTERVAL,
             git_refresh_in_flight: false,
             git_refresh_due_after_in_flight: false,
             git_identity_refresh_requested: false,
@@ -2145,6 +2151,7 @@ mod tests {
 
         let changed = app.handle_internal_event_with_prefix_sync(AppEvent::GitStatusRefreshed {
             results: Vec::new(),
+            terminal_results: Vec::new(),
             cache_updates: Vec::new(),
         });
 
@@ -2161,6 +2168,7 @@ mod tests {
 
         app.handle_internal_event(AppEvent::GitStatusRefreshed {
             results: Vec::new(),
+            terminal_results: Vec::new(),
             cache_updates: Vec::new(),
         });
 
@@ -2186,7 +2194,9 @@ mod tests {
                 branch: Some("render-dirty-test".into()),
                 ahead_behind: Some((1, 0)),
                 space: None,
+                diff: None,
             }],
+            terminal_results: Vec::new(),
             cache_updates: Vec::new(),
         });
 
@@ -2419,6 +2429,7 @@ mod tests {
         app.event_tx
             .try_send(AppEvent::GitStatusRefreshed {
                 results: Vec::new(),
+                terminal_results: Vec::new(),
                 cache_updates: Vec::new(),
             })
             .unwrap();

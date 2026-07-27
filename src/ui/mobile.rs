@@ -1173,6 +1173,8 @@ mod tests {
             last_agent_state_change_seq: None,
             state_labels: std::collections::HashMap::new(),
             tokens: std::collections::HashMap::new(),
+            worktree_branch: None,
+            worktree_diff: None,
         }
     }
 

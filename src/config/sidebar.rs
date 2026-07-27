@@ -110,6 +110,10 @@ pub enum AgentSidebarToken {
     Agent,
     TerminalTitle,
     TerminalTitleStripped,
+    /// Branch of the pane's own checkout, when it is a linked worktree.
+    Branch,
+    /// Uncommitted change counts for that checkout.
+    Diff,
     Custom(String),
     Styled {
         token: Box<AgentSidebarToken>,
@@ -240,6 +244,8 @@ fn agent_token_name(token: &AgentSidebarToken) -> String {
         AgentSidebarToken::Agent => "agent".into(),
         AgentSidebarToken::TerminalTitle => "terminal_title".into(),
         AgentSidebarToken::TerminalTitleStripped => "terminal_title_stripped".into(),
+        AgentSidebarToken::Branch => "branch".into(),
+        AgentSidebarToken::Diff => "diff".into(),
         AgentSidebarToken::Custom(name) => format!("${name}"),
         AgentSidebarToken::Styled { token, .. } => agent_token_name(token),
     }
@@ -294,6 +300,8 @@ impl<'de> Deserialize<'de> for AgentSidebarToken {
                 ("agent", Self::Agent),
                 ("terminal_title", Self::TerminalTitle),
                 ("terminal_title_stripped", Self::TerminalTitleStripped),
+                ("branch", Self::Branch),
+                ("diff", Self::Diff),
             ],
         )
         .map_err(serde::de::Error::custom)?;
@@ -384,6 +392,16 @@ impl AgentsSidebarConfig {
         agent
             .and_then(|agent| self.rows_by_agent.get(crate::detect::agent_label(agent)))
             .unwrap_or(&self.rows)
+    }
+
+    /// Every row that could ever render, including per-agent overrides.
+    ///
+    /// Used to decide which data must be collected; a token only reachable
+    /// through an override still has to be fed.
+    pub(crate) fn all_rows(&self) -> impl Iterator<Item = &Vec<AgentSidebarToken>> {
+        self.rows
+            .iter()
+            .chain(self.rows_by_agent.values().flat_map(|rows| rows.iter()))
     }
 }
 

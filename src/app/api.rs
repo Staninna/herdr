@@ -63,8 +63,9 @@ impl App {
         match ev {
             AppEvent::GitStatusRefreshed {
                 results,
+                terminal_results,
                 cache_updates,
-            } => self.handle_git_status_refreshed(results, cache_updates),
+            } => self.handle_git_status_refreshed(results, terminal_results, cache_updates),
             ev => {
                 self.handle_internal_event(ev);
                 true
@@ -75,6 +76,7 @@ impl App {
     fn handle_git_status_refreshed(
         &mut self,
         results: Vec<crate::workspace::WorkspaceGitStatus>,
+        terminal_results: Vec<crate::app::TerminalGitRefreshResult>,
         cache_updates: Vec<(std::path::PathBuf, crate::workspace::GitStatusCacheEntry)>,
     ) -> bool {
         self.git_refresh_in_flight = false;
@@ -87,9 +89,14 @@ impl App {
         } else {
             self.last_git_remote_status_refresh = Instant::now();
         }
-        let changed = self
+        let mut changed = self
             .state
             .apply_workspace_git_statuses(&self.terminal_runtimes, results);
+        let pane_updates = self.state.apply_terminal_git_statuses(terminal_results);
+        if !pane_updates.is_empty() {
+            changed = true;
+            self.emit_pane_updates(pane_updates);
+        }
         if changed {
             self.render_dirty.store(true, Ordering::Release);
             self.render_notify.notify_one();
@@ -125,10 +132,11 @@ impl App {
 
         if let AppEvent::GitStatusRefreshed {
             results,
+            terminal_results,
             cache_updates,
         } = ev
         {
-            self.handle_git_status_refreshed(results, cache_updates);
+            self.handle_git_status_refreshed(results, terminal_results, cache_updates);
             return;
         }
 
@@ -781,6 +789,12 @@ impl App {
     pub(super) fn emit_event(&mut self, event: crate::api::schema::EventEnvelope) {
         self.run_plugin_event_hooks(&event);
         self.event_hub.push(event);
+    }
+
+    pub(crate) fn emit_pane_updates(&mut self, panes: Vec<(usize, crate::layout::PaneId)>) {
+        for (ws_idx, pane_id) in panes {
+            self.emit_pane_updated(ws_idx, pane_id);
+        }
     }
 
     pub(crate) fn emit_pane_updated(&mut self, ws_idx: usize, pane_id: crate::layout::PaneId) {

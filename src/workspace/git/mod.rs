@@ -1,12 +1,14 @@
 mod config;
 #[cfg(test)]
 mod config_tests;
+mod diff;
 mod discovery;
 mod status;
 #[cfg(test)]
 mod test_support;
 
 pub use self::{
+    diff::GitDiffStat,
     discovery::{
         derive_label_from_cwd, fallback_label_from_cwd, git_branch, git_space_metadata,
         GitSpaceMetadata,
