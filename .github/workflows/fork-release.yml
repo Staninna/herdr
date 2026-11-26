@@ -107,7 +107,7 @@ jobs:
         run: cp target/${{ matrix.target }}/release/herdr ${{ matrix.name }}
       - name: Check the Linux binary is static
         if: runner.os == 'Linux'
-        run: file ${{ matrix.name }} | grep -q "statically linked"
+        run: file ${{ matrix.name }} | grep -qE "static(ally|-pie) linked"
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: ${{ matrix.name }}
