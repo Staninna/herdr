@@ -426,7 +426,18 @@ fn restore_workspace(
             cached_git_space: None,
             worktree_space: snap.worktree_space.clone(),
             parent_workspace_id: snap.parent_workspace_id.clone(),
-            metadata_tokens: crate::metadata_tokens::MetadataTokens::default(),
+            metadata_tokens: {
+                let mut tokens = crate::metadata_tokens::MetadataTokens::default();
+                tokens.patch(
+                    snap.links
+                        .iter()
+                        .map(|(key, url)| (key.clone(), Some(url.clone())))
+                        .collect(),
+                    None,
+                    std::time::Instant::now(),
+                );
+                tokens
+            },
             metadata_token_sequences: HashMap::new(),
             public_pane_numbers,
             next_public_pane_number,
@@ -1530,6 +1541,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("workspace".into()),
                 custom_name: None,
                 identity_cwd: cwd.clone(),
@@ -1612,6 +1624,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("w1".into()),
                 custom_name: None,
                 identity_cwd: cwd.clone(),
@@ -1726,6 +1739,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("w1".into()),
                 custom_name: None,
                 identity_cwd: cwd.clone(),
@@ -1810,6 +1824,7 @@ mod tests {
         let cwd = std::env::current_dir().unwrap();
         let snapshot = WorkspaceSnapshot {
             parent_workspace_id: None,
+            links: HashMap::new(),
             id: Some("w1".into()),
             custom_name: None,
             identity_cwd: cwd,
@@ -1850,6 +1865,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("workspace".into()),
                 custom_name: None,
                 identity_cwd: cwd.clone(),
@@ -2207,6 +2223,7 @@ mod tests {
             version: super::super::snapshot::SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("workspace".into()),
                 custom_name: None,
                 identity_cwd: cwd,

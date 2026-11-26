@@ -24,6 +24,7 @@ mod copy_mode;
 mod detect;
 mod events;
 use ghostty_vt as ghostty;
+mod fork_update;
 mod handoff_runtime;
 mod host_stats;
 mod input;

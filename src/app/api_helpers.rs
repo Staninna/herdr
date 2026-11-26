@@ -206,6 +206,8 @@ const MAX_METADATA_TOKEN_KEYS_PER_REQUEST: usize = 16;
 pub(super) const MAX_METADATA_TOKEN_KEYS_PER_RESOURCE: usize = 32;
 const MAX_METADATA_TOKEN_KEY_LEN: usize = 32;
 const MAX_METADATA_TOKEN_VALUE_LEN: usize = 80;
+/// fork: `link_*` tokens hold URLs, which a cut would break.
+const MAX_LINK_TOKEN_VALUE_LEN: usize = 512;
 
 pub(super) fn normalize_metadata_source(value: String) -> Result<String, &'static str> {
     let value = value.trim();
@@ -264,12 +266,17 @@ pub(super) fn normalize_metadata_tokens(
             {
                 return Err(format!("invalid metadata token key: {key}"));
             }
+            let max_len = if key.starts_with("link_") {
+                MAX_LINK_TOKEN_VALUE_LEN
+            } else {
+                MAX_METADATA_TOKEN_VALUE_LEN
+            };
             let value = value.and_then(|value| {
                 let normalized = value
                     .trim()
                     .chars()
                     .filter(|ch| !ch.is_control())
-                    .take(MAX_METADATA_TOKEN_VALUE_LEN)
+                    .take(max_len)
                     .collect::<String>();
                 (!normalized.trim().is_empty()).then(|| normalized.trim().to_string())
             });

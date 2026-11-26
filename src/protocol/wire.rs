@@ -1030,7 +1030,8 @@ pub struct ClientShellWorkspace {
     pub tokens: Vec<(String, String)>,
     pub worktree: Option<ClientShellWorktree>,
     /// Workspace this one was spawned from; the sidebar draws it under that one.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    // gotcha: snapshots are bincode, which has no field names: no `skip_serializing_if`
+    // here, and a stock client can't read a fork server's snapshots (nor the reverse).
     pub parent_workspace_id: Option<String>,
     pub focused: bool,
     #[serde(deserialize_with = "deserialize_client_shell_agent_status")]

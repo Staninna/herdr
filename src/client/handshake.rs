@@ -292,6 +292,8 @@ pub(super) fn do_handshake(
             server_version = %welcome.server_version,
             "endpoint handshake succeeded"
         );
+        // fork: a newer fork server brings this client to its release.
+        crate::fork_update::on_server_version(&welcome.server_version);
         return Ok(HandshakeResult {
             encoding: RenderEncoding::SemanticFrame,
             endpoint_methods: Some(welcome.methods),

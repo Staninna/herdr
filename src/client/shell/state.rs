@@ -248,6 +248,8 @@ pub(crate) enum ClientShellAction {
     },
     ClipboardWrite(Vec<u8>),
     OpenSafeWebUrl(String),
+    /// fork: a workspace's `link_*` token, opened on this machine; see `workspace_link_allowed`.
+    OpenWorkspaceLink(String),
     ActivateEndpoint {
         endpoint_id: ClientEndpointId,
         target: Option<ClientEndpointFocusTarget>,
@@ -525,6 +527,8 @@ pub(super) enum ClientContextMenuAction {
     Zoom,
     ToggleRightClickPassthrough,
     ClosePane,
+    /// fork: opens the workspace's n-th `link_*` token.
+    OpenLink(usize),
 }
 
 #[derive(Debug)]
@@ -536,6 +540,8 @@ pub(super) enum ClientContextMenuTarget {
         has_worktree_children: bool,
         close_group: bool,
         collapsed: bool,
+        /// fork: `(label, url)` of the workspace's `link_*` tokens, sorted by label.
+        links: Vec<(String, String)>,
     },
     Tab {
         tab_id: String,
@@ -559,7 +565,7 @@ pub(super) struct ClientContextMenuOverlay {
 }
 
 pub(super) struct ClientContextMenuItem {
-    pub(super) label: &'static str,
+    pub(super) label: std::borrow::Cow<'static, str>,
     pub(super) action: ClientContextMenuAction,
 }
 

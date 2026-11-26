@@ -466,13 +466,32 @@ pub struct SpacesSidebarConfig {
 impl Default for SpacesSidebarConfig {
     fn default() -> Self {
         Self {
-            rows: vec![
-                vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
-                vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
-            ],
+            rows: fork_default_space_rows(),
             row_gap: DEFAULT_SIDEBAR_ROW_GAP,
         }
     }
+}
+
+/// fork: upstream's two rows, plus a CI mark (`$ci`, set over the API, such as by a CI
+/// watcher), and a remote workspace's OOM kills and memory (`$oom`, `$mem`). A token
+/// that has no value is left out, so a plain workspace looks as upstream draws it.
+const FORK_SPACE_ROWS: &str = r##"rows = [
+  ["state_icon", "workspace",
+   { token = "$ci", fg = "#f9e2af", rules = [{ contains = "✗", fg = "#f38ba8" }, { contains = "✓", fg = "#a6e3a1" }] },
+   { token = "$oom", fg = "#f38ba8", bold = true },
+   { token = "$mem", dim = true }],
+  ["branch", "git_status"],
+]"##;
+
+fn fork_default_space_rows() -> SpaceSidebarRows {
+    #[derive(Deserialize)]
+    struct Rows {
+        #[serde(deserialize_with = "deserialize_sidebar_rows")]
+        rows: SpaceSidebarRows,
+    }
+    toml::from_str::<Rows>(FORK_SPACE_ROWS)
+        .expect("the fork's default space rows parse")
+        .rows
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Deserialize, Serialize)]
@@ -503,12 +522,15 @@ mod tests {
         );
         assert!(config.agents.rows_by_agent.is_empty());
         assert_eq!(config.agents.row_gap, 0);
+        // fork: the first row adds `$ci`, `$oom` and `$mem` after upstream's two tokens.
         assert_eq!(
-            config.spaces.rows,
-            vec![
-                vec![SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace],
-                vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus],
-            ]
+            config.spaces.rows[0][..2],
+            [SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace]
+        );
+        assert_eq!(config.spaces.rows[0].len(), 5);
+        assert_eq!(
+            config.spaces.rows[1],
+            vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus]
         );
         assert_eq!(config.spaces.row_gap, 0);
     }

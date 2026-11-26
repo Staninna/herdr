@@ -622,6 +622,21 @@ impl Drop for DownloadedUpdate {
 /// Download a release to a prepared executable temp file without touching the running server.
 #[cfg(not(windows))]
 fn download_update(release: &ReleaseInfo) -> Result<DownloadedUpdate, String> {
+    download_update_from(&release.download_url, release.sha256.as_deref())
+}
+
+/// fork: downloads `url`, checks it against `sha256` and puts it in place of this binary.
+/// A running herdr keeps the old file open; the next start runs the new one.
+#[cfg(not(windows))]
+pub(crate) fn install_verified_binary(url: &str, sha256: &str) -> Result<(), String> {
+    install_downloaded_update(download_update_from(url, Some(sha256))?)
+}
+
+#[cfg(not(windows))]
+fn download_update_from(
+    download_url: &str,
+    sha256: Option<&str>,
+) -> Result<DownloadedUpdate, String> {
     let current_exe = env::current_exe().map_err(|e| format!("can't find current binary: {e}"))?;
 
     let parent = current_exe.parent().ok_or("can't find binary directory")?;
@@ -645,7 +660,7 @@ fn download_update(release: &ReleaseInfo) -> Result<DownloadedUpdate, String> {
     let status = crate::noninteractive_process::curl_command()
         .args(["-sfL", "--max-time", "120", "-o"])
         .arg(&tmp_path)
-        .arg(&release.download_url)
+        .arg(download_url)
         .status()
         .map_err(|e| format!("download failed: {e}"))?;
 
@@ -654,7 +669,7 @@ fn download_update(release: &ReleaseInfo) -> Result<DownloadedUpdate, String> {
         return Err("download failed".into());
     }
 
-    if let Some(expected) = &release.sha256 {
+    if let Some(expected) = sha256 {
         if let Err(e) = crate::checksum::verify_sha256(&tmp_path, expected) {
             let _ = fs::remove_file(&tmp_path);
             return Err(format!(

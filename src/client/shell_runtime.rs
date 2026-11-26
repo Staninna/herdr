@@ -55,6 +55,15 @@ pub(super) fn dispatch_client_shell_actions(
                     }
                 }
             }
+            shell::ClientShellAction::OpenWorkspaceLink(url) => {
+                if workspace_link_allowed(&url) {
+                    match crate::platform::open_url(&url) {
+                        Ok(Some(child)) => detached_process_children.push(child),
+                        Ok(None) => {}
+                        Err(err) => warn!(err = %err, url = %url, "failed to open workspace link"),
+                    }
+                }
+            }
             shell::ClientShellAction::ReplayMouse(events) => replay_mouse.extend(events),
             shell::ClientShellAction::Keybind(action) => {
                 debug!(
@@ -819,9 +828,29 @@ pub(super) fn finish_client_shell_input(
     Ok(false)
 }
 
+/// fork: a workspace link may open a web page or VS Code's remote window
+/// (`vscode://vscode-remote/ssh-remote+<host>/<path>`), nothing else.
+fn workspace_link_allowed(url: &str) -> bool {
+    crate::app::actions::safe_web_url(url).is_some()
+        || ["vscode://", "vscode-insiders://"]
+            .iter()
+            .any(|scheme| url.starts_with(scheme))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn workspace_links_open_only_web_pages_and_vscode() {
+        assert!(workspace_link_allowed("https://w1.example.test/"));
+        assert!(workspace_link_allowed(
+            "vscode://vscode-remote/ssh-remote+box/srv/w1"
+        ));
+        assert!(!workspace_link_allowed("file:///etc/passwd"));
+        assert!(!workspace_link_allowed("javascript:alert(1)"));
+        assert!(!workspace_link_allowed("x-vscode://evil"));
+    }
 
     #[test]
     fn host_color_reaches_server_before_first_snapshot() {

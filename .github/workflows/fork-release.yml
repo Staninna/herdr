@@ -22,6 +22,27 @@ env:
   LIBGHOSTTY_VT_OPTIMIZE: ReleaseSafe
 
 jobs:
+  # The release number goes into the binaries (`<version>-fork.<n>`), so a fork client
+  # can tell a newer fork server and install its release (src/fork_update.rs).
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+      n: ${{ steps.next.outputs.n }}
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
+        with:
+          persist-credentials: false
+      - id: next
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          n=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName \
+                --jq "[.[] | select(.tagName | startswith(\"fork-v$version.\"))] | length")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "n=$((n + 1))" >> "$GITHUB_OUTPUT"
+
   test:
     runs-on: ubuntu-latest
     steps:
@@ -35,13 +56,21 @@ jobs:
       - uses: vercel-labs/setup-zig@83c1594f26b86da8a9a8ddd9b5ee5f3af0f96943 # v1.0.2
         with:
           version: 0.16.0
+      - uses: taiki-e/install-action@83ac0ad63c0167e6f06796fab0fce28db1bf3db0 # v2.87.22
+        with:
+          tool: cargo-nextest
       - run: cargo fmt --check
+      # gotcha: upstream's tests need a process each (nextest); under plain `cargo test`
+      # a CLI help test leaves SIGPIPE at its default and a later server test dies of it.
       - name: Unit tests
-        run: cargo test --locked --bin herdr
+        run: cargo nextest run --locked --bin herdr --status-level fail --final-status-level fail --failure-output final
 
   build:
-    needs: test
+    needs: [version, test]
     runs-on: ${{ matrix.os }}
+    env:
+      HERDR_BUILD_CHANNEL: fork
+      HERDR_BUILD_ID: ${{ needs.version.outputs.n }}
     strategy:
       fail-fast: true
       matrix:
@@ -86,7 +115,7 @@ jobs:
           retention-days: 7
 
   release:
-    needs: build
+    needs: [version, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10 # v6
@@ -100,10 +129,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
-          n=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName \
-                --jq "[.[] | select(.tagName | startswith(\"fork-v$version.\"))] | length")
-          tag="fork-v$version.$((n + 1))"
+          tag="fork-v${{ needs.version.outputs.version }}.${{ needs.version.outputs.n }}"
           cd dist
           sha256sum herdr-* > SHA256SUMS
           git log -1 --format='%B' "$GITHUB_SHA" > ../notes.md

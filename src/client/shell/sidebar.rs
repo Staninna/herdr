@@ -244,10 +244,12 @@ pub(crate) fn render_sidebar(
                 .get(entry.index)
                 .map(|workspace| {
                     workspace_rows(
+                        snapshot,
                         workspace,
                         displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
                         entry.indented,
                         &config.spaces,
+                        None,
                     )
                     .len()
                     .max(1)
@@ -304,7 +306,14 @@ pub(crate) fn render_sidebar(
             continue;
         };
         let status = displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
-        let rows = workspace_rows(workspace, status, entry.indented, &config.spaces);
+        let rows = workspace_rows(
+            snapshot,
+            workspace,
+            status,
+            entry.indented,
+            &config.spaces,
+            None,
+        );
         let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
@@ -724,17 +733,23 @@ pub(in crate::client::shell) fn displayed_workspace_status(
         .workspaces
         .iter()
         .zip(&roles)
-        .filter(|(_, role)| role.as_ref().is_some_and(|role| role.key == key))
+        .filter(|(candidate, role)| {
+            role.as_ref().is_some_and(|role| {
+                role.key == key && (role.child || candidate.workspace_id == workspace.workspace_id)
+            })
+        })
         .map(|(candidate, _)| candidate.agent_status)
         .max_by_key(|status| status_priority(*status))
         .unwrap_or(workspace.agent_status)
 }
 
 pub(in crate::client::shell) fn workspace_rows(
+    snapshot: &ClientShellSnapshot,
     workspace: &ClientShellWorkspace,
     status: crate::api::schema::AgentStatus,
     indented: bool,
     config: &SpacesSidebarConfig,
+    load: Option<&crate::protocol::endpoint::EndpointWorkspaceLoad>,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
     let label = if indented && !workspace.custom_label {
         workspace
@@ -745,7 +760,26 @@ pub(in crate::client::shell) fn workspace_rows(
     } else {
         &workspace.label
     };
-    let token_values = workspace.tokens.iter().cloned().collect::<HashMap<_, _>>();
+    let mut token_values = workspace.tokens.iter().cloned().collect::<HashMap<_, _>>();
+    // fork: without a `ci` of its own, the workspace shows one its agents report, such
+    // as a CI watcher's `ci <eta>` while a pipeline runs.
+    if !token_values.contains_key("ci") {
+        if let Some(ci) = snapshot
+            .agents
+            .iter()
+            .filter(|agent| agent.workspace_id == workspace.workspace_id)
+            .find_map(|agent| agent.tokens.iter().find(|(key, _)| key == "ci"))
+        {
+            token_values.insert("ci".into(), ci.1.clone());
+        }
+    }
+    // fork: a remote workspace's own memory and OOM kills, as `$mem` and `$oom`.
+    if let Some(load) = load {
+        token_values.insert("mem".into(), format_memory(load.memory_bytes));
+        if load.oom_kills > 0 {
+            token_values.insert("oom".into(), format!("oom×{}", load.oom_kills));
+        }
+    }
     crate::ui::sidebar_space_rows(
         config,
         crate::ui::SpaceTokenContext {
@@ -757,6 +791,16 @@ pub(in crate::client::shell) fn workspace_rows(
             suppress_git_details: indented,
         },
     )
+}
+
+/// `840M`, `1.2G`: short enough for a sidebar row.
+pub(in crate::client::shell) fn format_memory(bytes: u64) -> String {
+    const MIB: u64 = 1 << 20;
+    if bytes < 1000 * MIB {
+        format!("{}M", bytes / MIB)
+    } else {
+        format!("{:.1}G", bytes as f64 / (1u64 << 30) as f64)
+    }
 }
 
 pub(in crate::client::shell) fn render_workspace_rows(

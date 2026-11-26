@@ -263,6 +263,17 @@ pub(super) fn render_expanded(
             .fg(palette.overlay0)
             .add_modifier(Modifier::BOLD),
     );
+    // fork: this client installed a newer release while it ran.
+    if crate::fork_update::installed_version().is_some() {
+        put_text(
+            buffer,
+            workspace_area.x.saturating_add(10),
+            workspace_area.y,
+            workspace_area.width.saturating_sub(10),
+            "· restart herdr",
+            Style::default().fg(palette.yellow),
+        );
+    }
 
     let empty_collapsed_groups = HashSet::new();
 
@@ -324,6 +335,7 @@ pub(super) fn render_expanded(
                         let workspace = snapshot.workspaces.get(entry.index)?;
                         Some(
                             super::sidebar::workspace_rows(
+                                snapshot,
                                 workspace,
                                 super::sidebar::displayed_workspace_status(
                                     snapshot,
@@ -332,6 +344,7 @@ pub(super) fn render_expanded(
                                 ),
                                 entry.indented,
                                 &config.spaces,
+                                workspace_load(endpoint, &workspace.workspace_id),
                             )
                             .len()
                             .max(1)
@@ -456,10 +469,12 @@ pub(super) fn render_expanded(
                     collapsed_groups,
                 );
                 let tokens = super::sidebar::workspace_rows(
+                    snapshot,
                     workspace,
                     status,
                     entry.indented,
                     &config.spaces,
+                    workspace_load(endpoint, &workspace.workspace_id),
                 );
                 let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
                 if y.saturating_add(height) > body.bottom() {
@@ -600,6 +615,22 @@ pub(super) fn render_expanded(
     );
 }
 
+/// fork: what a remote workspace's own cgroups use; Local reports nothing here.
+fn workspace_load<'a>(
+    endpoint: &'a ClientShellEndpoint,
+    workspace_id: &str,
+) -> Option<&'a crate::protocol::endpoint::EndpointWorkspaceLoad> {
+    if endpoint.endpoint_id.is_local() {
+        return None;
+    }
+    endpoint
+        .host_stats
+        .as_ref()?
+        .workspaces
+        .iter()
+        .find(|load| load.workspace_id == workspace_id)
+}
+
 /// Workspace rows kept visible before the host stats give way.
 const MIN_LIST_ROWS_WITH_STATS: u16 = 4;
 /// A blank row, the machine name, then cpu and ram.
@@ -690,7 +721,7 @@ fn render_usage_bar(
     palette: &Palette,
 ) {
     const PREFIX: u16 = 7;
-    let value_width = display_width(value) as u16;
+    let value_width = display_width(value);
     let bar_width = rect.width.saturating_sub(PREFIX + value_width + 3).min(20);
     let color = match permille {
         0..=699 => palette.green,

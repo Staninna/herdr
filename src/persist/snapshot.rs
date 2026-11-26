@@ -59,6 +59,9 @@ pub struct WorkspaceSnapshot {
     pub worktree_space: Option<crate::workspace::WorktreeSpaceMembership>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_workspace_id: Option<String>,
+    /// fork: the workspace's `link_*` metadata tokens, which outlive a server restart.
+    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+    pub links: HashMap<String, String>,
     #[serde(default)]
     pub public_pane_numbers: HashMap<u32, usize>,
     #[serde(default)]
@@ -172,6 +175,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             identity_cwd,
             worktree_space: None,
             parent_workspace_id: None,
+            links: HashMap::new(),
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             public_tab_numbers: Vec::new(),
@@ -307,6 +311,12 @@ fn capture_workspace(
         .unwrap_or_else(|| ws.identity_cwd.clone());
     WorkspaceSnapshot {
         parent_workspace_id: ws.parent_workspace_id.clone(),
+        links: ws
+            .metadata_tokens
+            .values()
+            .into_iter()
+            .filter(|(key, _)| key.starts_with("link_"))
+            .collect(),
         id: Some(ws.id.clone()),
         custom_name: ws.custom_name.clone(),
         identity_cwd,
@@ -729,6 +739,7 @@ mod tests {
         let snap = SessionSnapshot {
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("wproj".to_string()),
                 custom_name: Some("pi-mono".to_string()),
                 identity_cwd: PathBuf::from("/home/can/Projects/herdr"),
@@ -973,6 +984,25 @@ mod tests {
 
         assert_eq!(restored.parent_workspace_id, Some(master));
         assert_eq!(snapshot.workspaces[0].parent_workspace_id, None);
+    }
+
+    // fork: link tokens survive a server restart; other tokens stay ephemeral.
+    #[test]
+    fn capture_contract_keeps_only_link_tokens() {
+        let mut state = state_with_workspaces(&["one"]);
+        state.workspaces[0].metadata_tokens.patch(
+            HashMap::from([
+                ("link_site".to_string(), Some("https://x.test".to_string())),
+                ("ci".to_string(), Some("ci ✓".to_string())),
+            ]),
+            None,
+            std::time::Instant::now(),
+        );
+        let snapshot = capture_from_state(&state);
+        assert_eq!(
+            snapshot.workspaces[0].links,
+            HashMap::from([("link_site".to_string(), "https://x.test".to_string())])
+        );
     }
 
     #[test]
@@ -1446,6 +1476,7 @@ mod tests {
             version: SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
                 parent_workspace_id: None,
+                links: HashMap::new(),
                 id: Some("test-ws".to_string()),
                 custom_name: Some("fallback test".to_string()),
                 identity_cwd: PathBuf::from("/tmp"),

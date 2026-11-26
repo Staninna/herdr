@@ -24,6 +24,7 @@ work runs in the build image from `fork/Dockerfile` (Rust 1.96.1, Zig 0.16.0):
 
     fork/cargo check
     fork/cargo test --bin herdr host_stats
+    fork/cargo nextest run --bin herdr      # the whole suite: it needs a process per test
     fork/cargo clippy --all-targets
     fork/cargo fmt --check
 
@@ -41,11 +42,28 @@ short on memory. Release binaries come from CI, not from local builds.
   pane links the new workspace to the caller's (`--parent ID`, `--no-parent`), and
   `herdr workspace set-parent <id> [<parent>]` changes it later. The link is saved
   with the session. `workspace.create` keeps upstream's frozen parameter shape; the
-  link is set through the fork's own `workspace.set_parent` method.
+  link is set through the fork's own `workspace.set_parent` method. The link rides in
+  the bincode client snapshot, so a fork server needs a fork client and the reverse.
 - **Host stats.** Every 5 seconds the server sends `endpoint.host-stats.v1` with the
   CPU and memory of the nearest memory-limited cgroup above it (or the whole host).
   The client shows it under each remote machine in the sidebar, never for Local.
   Stock clients ignore the message.
+- **Workspace memory.** The same message lists, per workspace, the memory and OOM kills
+  of the cgroups its pane processes run in, other than the server's own (such as an agent
+  started in a `claude-*.scope` of its own). The sidebar shows them as the `$mem` and `$oom`
+  tokens of a remote workspace.
+- **Default space row.** `state_icon workspace $ci $oom $mem`, then upstream's second
+  row. `$ci` is the workspace's own `ci` token, else one of its agents' (a CI watcher
+  can set `ci <eta>` on its pane while a pipeline runs); `✓` and `✗` colour it.
+- **Workspace links.** `link_<label>` workspace tokens (`herdr workspace report-metadata
+  --token link_site=https://...`) may be 512 characters, are saved with the session and
+  show as `Open <label>` in the workspace's right-click menu, which opens them on the
+  client's machine: `http(s)://` and `vscode://` only.
+- **Client update.** Fork releases report `<version>-fork.<n>` (CI sets
+  `HERDR_BUILD_CHANNEL=fork`, `HERDR_BUILD_ID=<n>`). A fork client that connects to a
+  newer fork server installs that release for its own platform, checked against the
+  release's `SHA256SUMS` (`src/fork_update.rs`), and the sidebar says `restart herdr`.
+  Local builds report plain `<version>` and never update.
 
 ## Upstream rules
 

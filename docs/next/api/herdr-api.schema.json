@@ -1098,6 +1098,13 @@
               "minimum": 0,
               "type": "integer"
             },
+            "parent_workspace_id": {
+              "description": "Workspace this one was spawned from, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
             "tab_count": {
               "format": "uint",
               "minimum": 0,
@@ -4512,6 +4519,25 @@
           ],
           "type": "object"
         },
+        "WorkspaceSetParentParams": {
+          "properties": {
+            "parent_workspace_id": {
+              "default": null,
+              "description": "Workspace to draw this one under; `null` moves it back to the top level.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "workspace_id": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "workspace_id"
+          ],
+          "type": "object"
+        },
         "WorkspaceTarget": {
           "properties": {
             "workspace_id": {
@@ -4993,6 +5019,22 @@
             },
             "params": {
               "$ref": "#/schemas/request/$defs/WorkspaceRenameParams"
+            }
+          },
+          "required": [
+            "method",
+            "params"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "method": {
+              "const": "workspace.set_parent",
+              "type": "string"
+            },
+            "params": {
+              "$ref": "#/schemas/request/$defs/WorkspaceSetParentParams"
             }
           },
           "required": [
@@ -10596,6 +10638,13 @@
               "format": "uint",
               "minimum": 0,
               "type": "integer"
+            },
+            "parent_workspace_id": {
+              "description": "Workspace this one was spawned from, if any.",
+              "type": [
+                "string",
+                "null"
+              ]
             },
             "tab_count": {
               "format": "uint",

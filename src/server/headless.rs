@@ -1579,11 +1579,12 @@ impl HeadlessServer {
             return;
         }
         self.host_stats_due = now + HOST_STATS_INTERVAL;
-        let Some(stats) = crate::platform::host_counters()
+        let Some(mut stats) = crate::platform::host_counters()
             .and_then(|counters| self.host_stats.sample(now, counters))
         else {
             return;
         };
+        stats.workspaces = crate::platform::workspace_loads(&self.workspace_pane_pids());
         let framed = match crate::protocol::endpoint::host_stats_message(&stats)
             .map_err(io::Error::other)
             .and_then(|message| Self::frame_server_message(&message).map_err(io::Error::other))
@@ -1602,6 +1603,29 @@ impl HeadlessServer {
                 let _ = writer.control.send(framed.clone());
             }
         }
+    }
+
+    /// fork: each workspace's id with the pids of its panes' shells.
+    fn workspace_pane_pids(&self) -> Vec<(String, Vec<u32>)> {
+        self.app
+            .state
+            .workspaces
+            .iter()
+            .map(|workspace| {
+                let pids = workspace
+                    .tabs
+                    .iter()
+                    .flat_map(|tab| tab.panes.values())
+                    .filter_map(|pane| {
+                        self.app
+                            .terminal_runtimes
+                            .get(&pane.attached_terminal_id)?
+                            .child_pid()
+                    })
+                    .collect();
+                (workspace.id.clone(), pids)
+            })
+            .collect()
     }
 
     /// Encodes a server message into a length-prefixed frame.

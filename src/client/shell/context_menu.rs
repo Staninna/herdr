@@ -4,8 +4,11 @@ impl ClientContextMenuOverlay {
     pub(super) fn items(&self) -> Vec<ClientContextMenuItem> {
         use ClientContextMenuAction as Action;
 
-        let item = |label, action| ClientContextMenuItem { label, action };
-        match &self.target {
+        let item = |label: &'static str, action| ClientContextMenuItem {
+            label: label.into(),
+            action,
+        };
+        let mut items = match &self.target {
             ClientContextMenuTarget::Workspace { is_git: false, .. } => {
                 vec![item("Rename", Action::Rename), item("Close", Action::Close)]
             }
@@ -79,7 +82,16 @@ impl ClientContextMenuOverlay {
                 ]);
                 items
             }
+        };
+        if let ClientContextMenuTarget::Workspace { links, .. } = &self.target {
+            items.extend(links.iter().enumerate().map(|(index, (label, _))| {
+                ClientContextMenuItem {
+                    label: format!("Open {label}").into(),
+                    action: Action::OpenLink(index),
+                }
+            }));
         }
+        items
     }
 }
 
@@ -108,6 +120,12 @@ impl ClientShellState {
         let collapsed = worktree.is_some_and(|worktree| {
             self.group_is_collapsed(&self.active_endpoint_id, &worktree.key)
         });
+        let mut links = workspace
+            .tokens
+            .iter()
+            .filter_map(|(key, url)| Some((key.strip_prefix("link_")?.to_owned(), url.clone())))
+            .collect::<Vec<_>>();
+        links.sort();
         self.overlay = Some(ClientShellOverlay::ContextMenu(ClientContextMenuOverlay {
             target: ClientContextMenuTarget::Workspace {
                 workspace_id,
@@ -116,6 +134,7 @@ impl ClientShellState {
                 has_worktree_children,
                 close_group,
                 collapsed,
+                links,
             },
             x,
             y,
@@ -192,6 +211,17 @@ impl ClientShellState {
             return;
         };
         match menu.target {
+            ClientContextMenuTarget::Workspace { links, .. }
+                if matches!(action, ClientContextMenuAction::OpenLink(_)) =>
+            {
+                if let ClientContextMenuAction::OpenLink(index) = action {
+                    if let Some((_, url)) = links.get(index) {
+                        outcome
+                            .actions
+                            .push(ClientShellAction::OpenWorkspaceLink(url.clone()));
+                    }
+                }
+            }
             ClientContextMenuTarget::Workspace {
                 workspace_id,
                 close_group,

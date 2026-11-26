@@ -84,6 +84,13 @@ pub(crate) fn host_counters() -> Option<crate::host_stats::HostCounters> {
     None
 }
 
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn workspace_loads(
+    _workspaces: &[(String, Vec<u32>)],
+) -> Vec<crate::protocol::endpoint::EndpointWorkspaceLoad> {
+    Vec::new()
+}
+
 #[cfg(not(windows))]
 pub(crate) fn host_shutdown_in_progress() -> bool {
     false

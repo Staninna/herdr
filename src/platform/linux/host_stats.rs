@@ -4,9 +4,11 @@
 //! as a user slice capped by systemd, because that limit is what the OOM killer
 //! enforces. Without one it reports the whole host.
 
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use crate::host_stats::HostCounters;
+use crate::protocol::endpoint::EndpointWorkspaceLoad;
 
 const CGROUP_ROOT: &str = "/sys/fs/cgroup";
 // ponytail: USER_HZ is 100 on every Linux target herdr ships; read sysconf if one differs.
@@ -59,6 +61,99 @@ fn host_wide_counters(cpus: u64) -> Option<HostCounters> {
         memory_used_bytes,
         memory_limit_bytes,
     })
+}
+
+/// Memory of the cgroups that each workspace's pane processes and their descendants
+/// run in, leaving out the server's own cgroup: a plain shell shares it, an agent
+/// started in a scope of its own (such as `claude-*.scope`) doesn't.
+// ponytail: a cgroup nested in another one found here is counted twice; walk the
+// cgroup tree instead if workspaces ever nest scopes.
+pub(crate) fn workspace_loads(workspaces: &[(String, Vec<u32>)]) -> Vec<EndpointWorkspaceLoad> {
+    let own = proc_cgroup(std::process::id());
+    let children = children_by_parent();
+    workspaces
+        .iter()
+        .filter_map(|(workspace_id, roots)| {
+            let mut groups = HashSet::new();
+            let mut visited = HashSet::new();
+            let mut stack = roots.clone();
+            while let Some(pid) = stack.pop() {
+                if !visited.insert(pid) {
+                    continue;
+                }
+                if let Some(group) = proc_cgroup(pid).filter(|group| Some(group) != own.as_ref()) {
+                    groups.insert(group);
+                }
+                stack.extend(children.get(&pid).into_iter().flatten());
+            }
+            if groups.is_empty() {
+                return None;
+            }
+            let root = Path::new(CGROUP_ROOT);
+            let (memory_bytes, oom_kills) =
+                groups.iter().fold((0u64, 0u64), |(memory, kills), group| {
+                    let dir = root.join(group.trim_start_matches('/'));
+                    let current = read(&dir.join("memory.current"))
+                        .and_then(|value| value.trim().parse().ok())
+                        .unwrap_or(0);
+                    let killed = read(&dir.join("memory.events"))
+                        .and_then(|events| oom_kill_count(&events))
+                        .unwrap_or(0);
+                    (memory + current, kills + killed)
+                });
+            Some(EndpointWorkspaceLoad {
+                workspace_id: workspace_id.clone(),
+                memory_bytes,
+                oom_kills,
+            })
+        })
+        .collect()
+}
+
+/// The cgroup v2 path of a process, such as `/user.slice/.../claude-1-2.scope`.
+fn proc_cgroup(pid: u32) -> Option<String> {
+    read(Path::new(&format!("/proc/{pid}/cgroup")))?
+        .lines()
+        .find_map(|line| line.strip_prefix("0::"))
+        .map(|path| path.trim().to_owned())
+}
+
+fn children_by_parent() -> HashMap<u32, Vec<u32>> {
+    let mut children = HashMap::<u32, Vec<u32>>::new();
+    let Ok(entries) = std::fs::read_dir("/proc") else {
+        return children;
+    };
+    for entry in entries.flatten() {
+        let Some(pid) = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        if let Some(parent) = read(&entry.path().join("stat")).and_then(|stat| stat_parent(&stat)) {
+            children.entry(parent).or_default().push(pid);
+        }
+    }
+    children
+}
+
+/// The parent pid in `/proc/<pid>/stat`: the second field after the `(comm)`.
+fn stat_parent(stat: &str) -> Option<u32> {
+    stat[stat.rfind(')')? + 1..]
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+fn oom_kill_count(memory_events: &str) -> Option<u64> {
+    memory_events
+        .lines()
+        .find_map(|line| line.strip_prefix("oom_kill "))?
+        .trim()
+        .parse()
+        .ok()
 }
 
 fn read(path: &Path) -> Option<String> {
@@ -135,6 +230,22 @@ mod tests {
         );
         let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4\n";
         assert_eq!(proc_stat_busy_usec(stat), Some(1_500_000));
+    }
+
+    #[test]
+    fn parses_process_and_event_files() {
+        assert_eq!(stat_parent("42 (a (b) c) S 7 42 42 0"), Some(7));
+        assert_eq!(
+            oom_kill_count("low 0\nhigh 0\nmax 3\noom 2\noom_kill 2\n"),
+            Some(2)
+        );
+    }
+
+    #[test]
+    fn workspaces_without_cgroups_of_their_own_report_nothing() {
+        // This process runs in the test's own cgroup, which is skipped.
+        let loads = workspace_loads(&[("w1".into(), vec![std::process::id()])]);
+        assert!(loads.is_empty(), "{loads:?}");
     }
 
     #[test]

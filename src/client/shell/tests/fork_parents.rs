@@ -144,6 +144,7 @@ fn stats() -> crate::protocol::endpoint::EndpointHostStats {
         cpu_permille: 234,
         memory_used_bytes: 11 << 30,
         memory_limit_bytes: 12 << 30,
+        workspaces: Vec::new(),
     }
 }
 

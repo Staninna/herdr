@@ -464,16 +464,23 @@ mod tests {
             linked.pointer("/result/workspace/parent_workspace_id"),
             Some(&serde_json::Value::String(master.clone()))
         );
-        assert_eq!(app.state.workspaces[1].parent_workspace_id, Some(master.clone()));
+        assert_eq!(
+            app.state.workspaces[1].parent_workspace_id,
+            Some(master.clone())
+        );
 
         let unlinked = set(&mut app, None);
-        assert!(unlinked.pointer("/result/workspace/parent_workspace_id").is_none());
+        assert!(unlinked
+            .pointer("/result/workspace/parent_workspace_id")
+            .is_none());
 
         assert_eq!(
             set(&mut app, Some(&worker)).pointer("/error/code"),
             Some(&serde_json::Value::String("invalid_parent".into()))
         );
-        assert!(set(&mut app, Some("no-such-workspace")).get("error").is_some());
+        assert!(set(&mut app, Some("no-such-workspace"))
+            .get("error")
+            .is_some());
 
         // A parent that closed is no longer reported.
         app.state.workspaces[1].parent_workspace_id = Some("closed".into());

@@ -43,6 +43,19 @@ pub struct EndpointHostStats {
     pub cpu_permille: u32,
     pub memory_used_bytes: u64,
     pub memory_limit_bytes: u64,
+    /// Memory of each workspace whose panes run processes in cgroups of their own.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub workspaces: Vec<EndpointWorkspaceLoad>,
+}
+
+/// fork: what one workspace's own cgroups use, such as an agent's `claude-*.scope`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointWorkspaceLoad {
+    pub workspace_id: String,
+    pub memory_bytes: u64,
+    /// OOM kills inside those cgroups since they started.
+    #[serde(default)]
+    pub oom_kills: u64,
 }
 
 pub fn host_stats_message(stats: &EndpointHostStats) -> serde_json::Result<ServerMessage> {

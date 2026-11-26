@@ -46,6 +46,7 @@ impl HostStatsSampler {
             cpu_permille: u32::try_from(cpu_permille).unwrap_or(1000),
             memory_used_bytes: counters.memory_used_bytes,
             memory_limit_bytes: counters.memory_limit_bytes,
+            workspaces: Vec::new(),
         })
     }
 }
