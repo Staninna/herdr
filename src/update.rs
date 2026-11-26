@@ -2106,7 +2106,15 @@ fn homebrew_cellar_keg_root(path: &Path) -> Option<PathBuf> {
 // ---------------------------------------------------------------------------
 
 /// Manual self-update command (`herdr update`).
+/// fork: upstream's installer would replace this build with upstream herdr.
+const FORK_UPDATE_MESSAGE: &str = "this herdr is a fork (github.com/Staninna/herdr), \
+which `herdr update` can't replace; install a release from \
+https://github.com/Staninna/herdr/releases";
+
 pub fn self_update(options: SelfUpdateOptions) -> Result<Version, String> {
+    if env::var_os(FAKE_UPDATE_VERSION_ENV).is_none() {
+        return Err(FORK_UPDATE_MESSAGE.to_owned());
+    }
     let channel = UpdateChannel::configured();
 
     if is_homebrew_managed_install() {
@@ -2346,6 +2354,10 @@ fn print_outdated_integration_notice_with_updated_binary(updated_exe: &Path) {
 /// Background update check: only surface availability and release notes.
 /// Runs in a background thread at startup.
 pub fn auto_update(events: tokio::sync::mpsc::Sender<crate::events::AppEvent>) {
+    // fork: never offer upstream releases; see FORK_UPDATE_MESSAGE.
+    if env::var_os(FAKE_UPDATE_VERSION_ENV).is_none() {
+        return;
+    }
     crate::logging::update_check_started();
     if let Ok(version) = env::var(FAKE_UPDATE_VERSION_ENV) {
         let version = version.trim();

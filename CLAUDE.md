@@ -1,1 +1,54 @@
-AGENTS.md
+# herdr fork (Staninna/herdr)
+
+This is a personal fork of `herdrdev/herdr`, for remote dev boxes reached over SSH. Read
+`AGENTS.md` for the project's own rules; this file adds the fork's. Never open
+issues or pull requests on `herdrdev/herdr`: its maintainers don't take them.
+
+## Branches and releases
+
+- `master` mirrors upstream. Only fast-forward it from `upstream`; never commit to it.
+- `my-main` holds the fork's work and is the default branch. Bring upstream in by
+  merging a stable tag (`git merge v0.9.6`), never by rebasing `my-main`.
+- Every push to `my-main` runs `.github/workflows/fork-release.yml`, which builds
+  the Linux and macOS binaries and publishes a release tagged
+  `fork-v<version>.<n>`, with a `SHA256SUMS` list to pin a release by version and
+  checksum.
+- Commits: lowercase conventional commits, as `AGENTS.md` says. Mark fork-only code
+  with a `fork:` comment so the next upstream merge can find it
+  (`git grep -n 'fork:'`).
+
+## Cargo: only in Docker
+
+Never install Rust, Zig, cargo tools or system packages on the host. All cargo
+work runs in the build image from `fork/Dockerfile` (Rust 1.96.1, Zig 0.16.0):
+
+    fork/cargo check
+    fork/cargo test --bin herdr host_stats
+    fork/cargo clippy --all-targets
+    fork/cargo fmt --check
+
+`fork/cargo` builds the image on first use and keeps the registry and `target/`
+in the docker volumes `herdr-cargo` and `herdr-target`, so the checkout stays
+clean. Pass resource limits through `HERDR_DOCKER_FLAGS` (for example
+`HERDR_DOCKER_FLAGS='--memory 3g --cpus 1 -e CARGO_BUILD_JOBS=1'`) when the box is
+short on memory. Release binaries come from CI, not from local builds.
+
+## What the fork adds
+
+- **Parent workspaces.** A workspace can name the workspace it was spawned from
+  (`parent_workspace_id`). The sidebar draws it indented under that workspace and
+  the group collapses like a worktree group. `herdr workspace create` run inside a
+  pane links the new workspace to the caller's (`--parent ID`, `--no-parent`), and
+  `herdr workspace set-parent <id> [<parent>]` changes it later. The link is saved
+  with the session. `workspace.create` keeps upstream's frozen parameter shape; the
+  link is set through the fork's own `workspace.set_parent` method.
+- **Host stats.** Every 5 seconds the server sends `endpoint.host-stats.v1` with the
+  CPU and memory of the nearest memory-limited cgroup above it (or the whole host).
+  The client shows it under each remote machine in the sidebar, never for Local.
+  Stock clients ignore the message.
+
+## Upstream rules
+
+Everything else follows upstream's agent guide:
+
+@AGENTS.md

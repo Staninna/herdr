@@ -1,0 +1,11 @@
+#!/bin/sh
+# Runs cargo (or any command) inside the fork's Rust + Zig build image.
+# Usage: fork/cargo check | fork/cargo test host_stats | fork/cargo sh -c '...'
+# Caches live in the docker volumes herdr-cargo and herdr-target.
+set -eu
+here=$(cd "$(dirname "$0")/.." && pwd)
+docker image inspect herdr-build >/dev/null 2>&1 || docker build -q -t herdr-build "$here/fork" >/dev/null
+case "${1:-}" in sh|just|rustfmt) ;; *) set -- cargo "$@" ;; esac
+exec docker run --rm ${HERDR_DOCKER_FLAGS:-} \
+  -e CARGO_TARGET_DIR=/target -v herdr-cargo:/cargo -v herdr-target:/target \
+  -v "$here":/src -w /src herdr-build "$@"
