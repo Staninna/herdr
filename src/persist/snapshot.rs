@@ -57,6 +57,8 @@ pub struct WorkspaceSnapshot {
     pub identity_cwd: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub worktree_space: Option<crate::workspace::WorktreeSpaceMembership>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_workspace_id: Option<String>,
     #[serde(default)]
     pub public_pane_numbers: HashMap<u32, usize>,
     #[serde(default)]
@@ -169,6 +171,7 @@ impl From<LegacyWorkspaceSnapshot> for WorkspaceSnapshot {
             custom_name: snap.custom_name,
             identity_cwd,
             worktree_space: None,
+            parent_workspace_id: None,
             public_pane_numbers: HashMap::new(),
             next_public_pane_number: 0,
             public_tab_numbers: Vec::new(),
@@ -303,6 +306,7 @@ fn capture_workspace(
         .map(|pane| pane.cwd.clone())
         .unwrap_or_else(|| ws.identity_cwd.clone());
     WorkspaceSnapshot {
+        parent_workspace_id: ws.parent_workspace_id.clone(),
         id: Some(ws.id.clone()),
         custom_name: ws.custom_name.clone(),
         identity_cwd,
@@ -724,6 +728,7 @@ mod tests {
 
         let snap = SessionSnapshot {
             workspaces: vec![WorkspaceSnapshot {
+                parent_workspace_id: None,
                 id: Some("wproj".to_string()),
                 custom_name: Some("pi-mono".to_string()),
                 identity_cwd: PathBuf::from("/home/can/Projects/herdr"),
@@ -953,6 +958,21 @@ mod tests {
             snapshot.workspaces[0].worktree_space,
             state.workspaces[0].worktree_space
         );
+    }
+
+    // fork: the parent link survives a server restart.
+    #[test]
+    fn capture_contract_tracks_parent_workspace() {
+        let mut state = state_with_workspaces(&["master", "worker"]);
+        let master = state.workspaces[0].id.clone();
+        state.workspaces[1].parent_workspace_id = Some(master.clone());
+
+        let snapshot = capture_from_state(&state);
+        let json = serde_json::to_string(&snapshot.workspaces[1]).expect("serialize");
+        let restored: WorkspaceSnapshot = serde_json::from_str(&json).expect("deserialize");
+
+        assert_eq!(restored.parent_workspace_id, Some(master));
+        assert_eq!(snapshot.workspaces[0].parent_workspace_id, None);
     }
 
     #[test]
@@ -1425,6 +1445,7 @@ mod tests {
         let snap = SessionSnapshot {
             version: SNAPSHOT_VERSION,
             workspaces: vec![WorkspaceSnapshot {
+                parent_workspace_id: None,
                 id: Some("test-ws".to_string()),
                 custom_name: Some("fallback test".to_string()),
                 identity_cwd: PathBuf::from("/tmp"),

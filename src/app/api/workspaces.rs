@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use crate::api::schema::{
     EventData, EventEnvelope, EventKind, ResponseResult, WorkspaceCloseParams,
     WorkspaceCreateParams, WorkspaceMoveBlockParams, WorkspaceMoveParams, WorkspaceRenameParams,
-    WorkspaceReportMetadataParams, WorkspaceTarget,
+    WorkspaceReportMetadataParams, WorkspaceSetParentParams, WorkspaceTarget,
 };
 use crate::app::App;
 
@@ -82,6 +82,54 @@ impl App {
             }
             Err(err) => encode_error(id, "workspace_create_failed", err.to_string()),
         }
+    }
+
+    /// Links a workspace to the one it was spawned from, or unlinks it with `None`.
+    pub(super) fn handle_workspace_set_parent(
+        &mut self,
+        id: String,
+        params: WorkspaceSetParentParams,
+    ) -> String {
+        let Some(index) = self.parse_workspace_id(&params.workspace_id) else {
+            return workspace_not_found(id, &params.workspace_id);
+        };
+        let parent_workspace_id = match params.parent_workspace_id.as_deref() {
+            Some(parent) => match self.parse_workspace_id(parent) {
+                Some(parent_index) if parent_index == index => {
+                    return encode_error(
+                        id,
+                        "invalid_parent",
+                        "a workspace cannot be its own parent".to_owned(),
+                    );
+                }
+                Some(parent_index) => Some(self.public_workspace_id(parent_index)),
+                None => return workspace_not_found(id, parent),
+            },
+            None => None,
+        };
+        self.state.workspaces[index].parent_workspace_id = parent_workspace_id;
+        self.schedule_session_save();
+        encode_success(
+            id,
+            ResponseResult::WorkspaceInfo {
+                workspace: self.workspace_info(index),
+            },
+        )
+    }
+
+    /// The parent link, only while that parent workspace still exists.
+    pub(in crate::app) fn live_parent_workspace_id(&self, index: usize) -> Option<String> {
+        let parent = self
+            .state
+            .workspaces
+            .get(index)?
+            .parent_workspace_id
+            .as_deref()?;
+        self.state
+            .workspaces
+            .iter()
+            .any(|workspace| workspace.id == parent)
+            .then(|| parent.to_owned())
     }
 
     pub(super) fn handle_workspace_focus(&mut self, id: String, target: WorkspaceTarget) -> String {
@@ -385,6 +433,52 @@ mod tests {
         config::Config,
         workspace::Workspace,
     };
+
+    // fork: `workspace.set_parent` links a workspace to the one it was spawned from.
+    #[test]
+    fn set_parent_links_unlinks_and_rejects_bad_parents() {
+        let (_api_tx, api_rx) = tokio::sync::mpsc::unbounded_channel();
+        let mut app = App::new(
+            &Config::default(),
+            crate::app::AppPolicy::TEST,
+            None,
+            api_rx,
+            crate::api::EventHub::default(),
+        );
+        app.state.workspaces = vec![Workspace::test_new("master"), Workspace::test_new("worker")];
+        let master = app.state.workspaces[0].id.clone();
+        let worker = app.state.workspaces[1].id.clone();
+        let set = |app: &mut App, parent: Option<&str>| -> serde_json::Value {
+            let response = app.handle_workspace_set_parent(
+                "req".into(),
+                WorkspaceSetParentParams {
+                    workspace_id: worker.clone(),
+                    parent_workspace_id: parent.map(str::to_owned),
+                },
+            );
+            serde_json::from_str(&response).expect("json response")
+        };
+
+        let linked = set(&mut app, Some(&master));
+        assert_eq!(
+            linked.pointer("/result/workspace/parent_workspace_id"),
+            Some(&serde_json::Value::String(master.clone()))
+        );
+        assert_eq!(app.state.workspaces[1].parent_workspace_id, Some(master.clone()));
+
+        let unlinked = set(&mut app, None);
+        assert!(unlinked.pointer("/result/workspace/parent_workspace_id").is_none());
+
+        assert_eq!(
+            set(&mut app, Some(&worker)).pointer("/error/code"),
+            Some(&serde_json::Value::String("invalid_parent".into()))
+        );
+        assert!(set(&mut app, Some("no-such-workspace")).get("error").is_some());
+
+        // A parent that closed is no longer reported.
+        app.state.workspaces[1].parent_workspace_id = Some("closed".into());
+        assert_eq!(app.live_parent_workspace_id(1), None);
+    }
 
     // `new_cwd = follow` must anchor on the focused pane for every creation
     // surface. Splits and tabs already do; a new workspace must follow the

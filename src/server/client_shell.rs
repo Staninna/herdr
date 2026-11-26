@@ -74,6 +74,7 @@ pub(super) fn snapshot_with_completions(
                         (tab_workspace_index == workspace_index).then_some(tab_index)
                     });
             protocol::ClientShellWorkspace {
+                parent_workspace_id: workspace.parent_workspace_id,
                 focused: focused_workspace_id.as_deref() == Some(workspace_id.as_str()),
                 workspace_id,
                 active_tab_id,

@@ -2,6 +2,7 @@ use std::collections::HashMap;
 
 use crate::api::schema::{
     Method, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceReportMetadataParams,
+    WorkspaceSetParentParams,
 };
 
 pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
@@ -16,6 +17,7 @@ pub(super) fn run_workspace_command(args: &[String]) -> std::io::Result<i32> {
         "get" => workspace_get(&args[1..]),
         "focus" => workspace_focus(&args[1..]),
         "rename" => workspace_rename(&args[1..]),
+        "set-parent" => workspace_set_parent(&args[1..]),
         "report-metadata" => workspace_report_metadata(&args[1..]),
         "close" => workspace_close(&args[1..]),
         "help" | "--help" | "-h" => {
@@ -43,6 +45,8 @@ fn workspace_create(args: &[String]) -> std::io::Result<i32> {
     let mut focus = false;
     let mut label = None;
     let mut env = HashMap::new();
+    // fork: a workspace created from inside a pane is drawn under the caller's workspace.
+    let mut parent = Parent::Caller;
 
     let mut index = 0;
     while index < args.len() {
@@ -62,6 +66,18 @@ fn workspace_create(args: &[String]) -> std::io::Result<i32> {
                 };
                 label = Some(value.clone());
                 index += 2;
+            }
+            "--parent" => {
+                let Some(value) = args.get(index + 1) else {
+                    eprintln!("missing value for --parent");
+                    return Ok(2);
+                };
+                parent = Parent::Explicit(super::normalize_workspace_id(value));
+                index += 2;
+            }
+            "--no-parent" => {
+                parent = Parent::None;
+                index += 1;
             }
             "--focus" => {
                 focus = true;
@@ -93,12 +109,40 @@ fn workspace_create(args: &[String]) -> std::io::Result<i32> {
         }
     }
 
-    super::runtime::workspace_create(WorkspaceCreateParams {
+    let params = WorkspaceCreateParams {
         source_workspace_id: None,
         cwd,
         focus,
         label,
         env,
+    };
+    let (parent, required) = match parent {
+        Parent::None => return super::runtime::workspace_create(params),
+        Parent::Explicit(id) => (id, true),
+        Parent::Caller => match std::env::var("HERDR_WORKSPACE_ID") {
+            Ok(id) if !id.is_empty() => (id, false),
+            _ => return super::runtime::workspace_create(params),
+        },
+    };
+    super::runtime::workspace_create_with_parent(params, parent, required)
+}
+
+enum Parent {
+    /// The workspace of the pane running this command, if any.
+    Caller,
+    Explicit(String),
+    None,
+}
+
+fn workspace_set_parent(args: &[String]) -> std::io::Result<i32> {
+    let usage = "usage: herdr workspace set-parent <workspace_id> [<parent_workspace_id>]";
+    let (Some(raw_workspace_id), 1..=2) = (args.first(), args.len()) else {
+        eprintln!("{usage}");
+        return Ok(2);
+    };
+    super::runtime::workspace_set_parent(WorkspaceSetParentParams {
+        workspace_id: super::normalize_workspace_id(raw_workspace_id),
+        parent_workspace_id: args.get(1).map(|id| super::normalize_workspace_id(id)),
     })
 }
 
@@ -244,10 +288,12 @@ fn workspace_close(args: &[String]) -> std::io::Result<i32> {
 fn print_workspace_help() {
     eprintln!("herdr workspace commands:");
     eprintln!("  herdr workspace list");
-    eprintln!("  herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--focus] [--no-focus]");
+    eprintln!("  herdr workspace create [--cwd PATH] [--label TEXT] [--env KEY=VALUE] [--parent ID | --no-parent] [--focus] [--no-focus]");
+    eprintln!("    (inside a pane, the new workspace is drawn under the caller's workspace unless --no-parent)");
     eprintln!("  herdr workspace get <workspace_id>");
     eprintln!("  herdr workspace focus <workspace_id>");
     eprintln!("  herdr workspace rename <workspace_id> <label>");
+    eprintln!("  herdr workspace set-parent <workspace_id> [<parent_workspace_id>]");
     eprintln!("  herdr workspace report-metadata <workspace_id> --source ID [--token NAME=VALUE] [--clear-token NAME] [--seq N] [--ttl-ms N]");
     eprintln!("  herdr workspace close <workspace_id> [--group]");
 }

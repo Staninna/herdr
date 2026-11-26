@@ -2,8 +2,9 @@ use crate::api::schema::{
     EmptyParams, Method, PaneFocusDirectionParams, PaneInputSetParams, PaneMoveParams,
     PaneRenameParams, PaneResizeParams, PaneSplitParams, PaneSwapParams, PaneTarget,
     PaneZoomParams, Request, TabCreateParams, TabListParams, TabRenameParams, TabTarget,
-    WorkspaceCloseParams, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceTarget,
-    WorktreeCreateParams, WorktreeListParams, WorktreeOpenParams, WorktreeRemoveParams,
+    WorkspaceCloseParams, WorkspaceCreateParams, WorkspaceRenameParams, WorkspaceSetParentParams,
+    WorkspaceTarget, WorktreeCreateParams, WorktreeListParams, WorktreeOpenParams,
+    WorktreeRemoveParams,
 };
 
 fn print_method_response(id: &'static str, method: Method) -> std::io::Result<i32> {
@@ -22,6 +23,50 @@ pub(super) fn workspace_list() -> std::io::Result<i32> {
 
 pub(super) fn workspace_create(params: WorkspaceCreateParams) -> std::io::Result<i32> {
     print_method_response("cli:workspace:create", Method::WorkspaceCreate(params))
+}
+
+/// Creates a workspace, then links it to `parent`. With `required` false (the
+/// caller's own workspace), a failed link only warns: the workspace exists.
+pub(super) fn workspace_create_with_parent(
+    params: WorkspaceCreateParams,
+    parent: String,
+    required: bool,
+) -> std::io::Result<i32> {
+    let mut created = super::send_request(&Request {
+        id: "cli:workspace:create".into(),
+        method: Method::WorkspaceCreate(params),
+    })?;
+    let Some(workspace_id) = created
+        .pointer("/result/workspace/workspace_id")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+    else {
+        return super::print_response(&created);
+    };
+    let linked = super::send_request(&Request {
+        id: "cli:workspace:set_parent".into(),
+        method: Method::WorkspaceSetParent(WorkspaceSetParentParams {
+            workspace_id,
+            parent_workspace_id: Some(parent.clone()),
+        }),
+    })?;
+    match linked.pointer("/result/workspace/parent_workspace_id") {
+        Some(linked_parent) => {
+            if let Some(workspace) = created.pointer_mut("/result/workspace") {
+                workspace["parent_workspace_id"] = linked_parent.clone();
+            }
+        }
+        None if required => return super::print_response(&linked),
+        None => eprintln!("warning: could not draw the new workspace under {parent}"),
+    }
+    super::print_response(&created)
+}
+
+pub(super) fn workspace_set_parent(params: WorkspaceSetParentParams) -> std::io::Result<i32> {
+    print_method_response(
+        "cli:workspace:set_parent",
+        Method::WorkspaceSetParent(params),
+    )
 }
 
 pub(super) fn workspace_get(workspace_id: String) -> std::io::Result<i32> {

@@ -28,6 +28,7 @@ pub(super) fn snapshot() -> ClientShellSnapshot {
         agent_view_label: None,
         agent_order: Vec::new(),
         workspaces: vec![ClientShellWorkspace {
+            parent_workspace_id: None,
             workspace_id: "ws_1".into(),
             active_tab_id: "tab_1".into(),
             new_workspace_cwd: "/repo".into(),
@@ -252,6 +253,7 @@ mod close_tab;
 mod copy;
 mod endpoint_requests;
 mod endpoints;
+mod fork_parents;
 mod graphics;
 mod input_conformance;
 #[path = "input.rs"]

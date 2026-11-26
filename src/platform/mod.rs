@@ -78,6 +78,12 @@ fn monitor_host_shutdown(
     None
 }
 
+/// fork: CPU and memory counters are only read on Linux.
+#[cfg(not(target_os = "linux"))]
+pub(crate) fn host_counters() -> Option<crate::host_stats::HostCounters> {
+    None
+}
+
 #[cfg(not(windows))]
 pub(crate) fn host_shutdown_in_progress() -> bool {
     false

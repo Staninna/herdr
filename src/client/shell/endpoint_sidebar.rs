@@ -292,13 +292,21 @@ pub(super) fn render_expanded(
             );
         }
     }
+    let body_height = workspace_area
+        .height
+        .saturating_sub(WORKSPACE_HEADER_ROWS + 1);
+    // fork: remote machines' CPU and memory sit under the list, above the footer.
+    let stats_height = host_stats_height(state.endpoints);
+    let stats_height = if body_height >= stats_height.saturating_add(MIN_LIST_ROWS_WITH_STATS) {
+        stats_height
+    } else {
+        0
+    };
     let body = Rect::new(
         workspace_area.x,
         workspace_area.y.saturating_add(WORKSPACE_HEADER_ROWS),
         workspace_area.width,
-        workspace_area
-            .height
-            .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
+        body_height.saturating_sub(stats_height),
     );
     hits.workspace_body = body;
     let row_heights = rows
@@ -517,6 +525,19 @@ pub(super) fn render_expanded(
     }
 
     let footer_y = workspace_area.bottom().saturating_sub(1);
+    if stats_height > 0 {
+        render_host_stats(
+            buffer,
+            Rect::new(
+                workspace_area.x,
+                footer_y.saturating_sub(stats_height),
+                workspace_area.width,
+                stats_height,
+            ),
+            state.endpoints,
+            palette,
+        );
+    }
     if config.mouse_capture {
         let label = format!(" new · {}", active_endpoint_label(state));
         hits.new_workspace = Rect::new(
@@ -576,6 +597,148 @@ pub(super) fn render_expanded(
         hits.sidebar_toggle.width,
         "«",
         Style::default().fg(palette.overlay0),
+    );
+}
+
+/// Workspace rows kept visible before the host stats give way.
+const MIN_LIST_ROWS_WITH_STATS: u16 = 4;
+/// A blank row, the machine name, then cpu and ram.
+const HOST_STATS_ROWS: u16 = 4;
+
+fn shown_host_stats(
+    endpoints: &[ClientShellEndpoint],
+) -> impl Iterator<Item = (&str, &crate::protocol::endpoint::EndpointHostStats)> {
+    endpoints
+        .iter()
+        .filter(|endpoint| {
+            !endpoint.endpoint_id.is_local() && endpoint.status == ClientEndpointStatus::Online
+        })
+        .filter_map(|endpoint| Some((endpoint.label.as_str(), endpoint.host_stats.as_ref()?)))
+}
+
+fn host_stats_height(endpoints: &[ClientShellEndpoint]) -> u16 {
+    let count = shown_host_stats(endpoints).count();
+    u16::try_from(count)
+        .unwrap_or(u16::MAX)
+        .saturating_mul(HOST_STATS_ROWS)
+}
+
+fn render_host_stats(
+    buffer: &mut Buffer,
+    area: Rect,
+    endpoints: &[ClientShellEndpoint],
+    palette: &Palette,
+) {
+    let mut y = area.y;
+    for (label, stats) in shown_host_stats(endpoints) {
+        if y.saturating_add(HOST_STATS_ROWS) > area.bottom() {
+            break;
+        }
+        put_text(
+            buffer,
+            area.x,
+            y + 1,
+            area.width,
+            &format!(" {label} · {}", stats.scope),
+            Style::default().fg(palette.overlay0),
+        );
+        let cpu = stats.cpu_permille.min(1000);
+        let memory = memory_permille(stats);
+        let gib = |bytes: u64| bytes as f64 / f64::from(1u32 << 30);
+        let rows = [
+            ("cpu", cpu, format!("{:>3}%", cpu / 10)),
+            (
+                "ram",
+                memory,
+                format!(
+                    "{:.1}/{:.1}G",
+                    gib(stats.memory_used_bytes),
+                    gib(stats.memory_limit_bytes)
+                ),
+            ),
+        ];
+        for (offset, (name, permille, value)) in rows.into_iter().enumerate() {
+            render_usage_bar(
+                buffer,
+                Rect::new(area.x, y + 2 + offset as u16, area.width, 1),
+                name,
+                permille,
+                &value,
+                palette,
+            );
+        }
+        y = y.saturating_add(HOST_STATS_ROWS);
+    }
+}
+
+fn memory_permille(stats: &crate::protocol::endpoint::EndpointHostStats) -> u32 {
+    if stats.memory_limit_bytes == 0 {
+        return 0;
+    }
+    let permille =
+        u128::from(stats.memory_used_bytes) * 1000 / u128::from(stats.memory_limit_bytes);
+    u32::try_from(permille.min(1000)).unwrap_or(1000)
+}
+
+/// `   cpu ███░░░░░░░  23%`, coloured by how close the value is to its limit.
+fn render_usage_bar(
+    buffer: &mut Buffer,
+    rect: Rect,
+    name: &str,
+    permille: u32,
+    value: &str,
+    palette: &Palette,
+) {
+    const PREFIX: u16 = 7;
+    let value_width = display_width(value) as u16;
+    let bar_width = rect.width.saturating_sub(PREFIX + value_width + 3).min(20);
+    let color = match permille {
+        0..=699 => palette.green,
+        700..=899 => palette.yellow,
+        _ => palette.red,
+    };
+    put_text(
+        buffer,
+        rect.x,
+        rect.y,
+        rect.width,
+        &format!("   {name} "),
+        Style::default().fg(palette.overlay1),
+    );
+    let filled = (u32::from(bar_width) * permille)
+        .div_ceil(1000)
+        .min(u32::from(bar_width)) as u16;
+    let bar_x = rect.x.saturating_add(PREFIX);
+    if bar_width > 0 {
+        put_text(
+            buffer,
+            bar_x,
+            rect.y,
+            filled,
+            &"█".repeat(usize::from(filled)),
+            Style::default().fg(color),
+        );
+        put_text(
+            buffer,
+            bar_x.saturating_add(filled),
+            rect.y,
+            bar_width - filled,
+            &"░".repeat(usize::from(bar_width - filled)),
+            Style::default().fg(palette.surface1),
+        );
+    }
+    let value_x = bar_x.saturating_add(bar_width).saturating_add(2);
+    put_text(
+        buffer,
+        value_x,
+        rect.y,
+        rect.right().saturating_sub(value_x),
+        value,
+        Style::default().fg(if permille >= 900 {
+            color
+        } else {
+            palette.subtext0
+        }),
     );
 }
 

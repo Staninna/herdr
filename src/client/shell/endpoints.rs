@@ -22,6 +22,8 @@ pub(crate) struct ClientShellEndpoint {
     pending_agent_view_projection: Option<ClientEndpointAgentViewProjection>,
     pub(crate) agent_view_projection_supported: bool,
     pub(crate) methods: Option<HashSet<String>>,
+    /// fork: latest CPU and memory the endpoint reported; shown for remote machines.
+    pub(crate) host_stats: Option<crate::protocol::endpoint::EndpointHostStats>,
 }
 
 pub(super) struct MachineHit {
@@ -88,6 +90,7 @@ impl ClientShellState {
                 agent_view_projection_supported: previous
                     .is_some_and(|endpoint| endpoint.agent_view_projection_supported),
                 methods: previous.and_then(|endpoint| endpoint.methods.clone()),
+                host_stats: previous.and_then(|endpoint| endpoint.host_stats.clone()),
             });
         }
 
@@ -320,6 +323,24 @@ impl ClientShellState {
             .snapshot
             .as_deref()
             .map(|snapshot| (snapshot.boot_id.as_str(), snapshot.revision))
+    }
+
+    pub(crate) fn set_endpoint_host_stats(
+        &mut self,
+        endpoint_id: &ClientEndpointId,
+        stats: crate::protocol::endpoint::EndpointHostStats,
+    ) -> bool {
+        let Some(endpoint) = self
+            .endpoints
+            .iter_mut()
+            .find(|endpoint| &endpoint.endpoint_id == endpoint_id)
+        else {
+            return false;
+        };
+        let changed = endpoint.host_stats.as_ref() != Some(&stats);
+        endpoint.host_stats = Some(stats);
+        // Local stats are never drawn, so they never need a repaint.
+        changed && !endpoint_id.is_local()
     }
 
     pub(crate) fn set_endpoint_agent_completions(
@@ -742,5 +763,6 @@ pub(super) fn local_endpoint() -> ClientShellEndpoint {
         pending_agent_view_projection: None,
         agent_view_projection_supported: false,
         methods: None,
+        host_stats: None,
     }
 }

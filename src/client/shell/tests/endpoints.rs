@@ -58,7 +58,7 @@ fn current_workspace_view() -> crate::api::schema::AgentViewSetParams {
     }
 }
 
-fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
+pub(super) fn state_with_remote() -> (ClientShellState, ClientEndpointId) {
     let mut state = ClientShellState::new(ClientShellConfig::from_config(&Config::default()));
     let profile = remote_profile();
     let endpoint_id = ClientEndpointId::Ssh(profile.id.clone());
@@ -1037,6 +1037,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
     let template = initial.workspaces[0].clone();
     initial.workspaces = (1..=12)
         .map(|number| ClientShellWorkspace {
+            parent_workspace_id: None,
             workspace_id: format!("ws_{number}"),
             number,
             label: format!("space-{number}"),
@@ -1048,6 +1049,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
     let mut remote = initial.clone();
     remote.boot_id = "remote-boot".into();
     remote.workspaces.push(ClientShellWorkspace {
+        parent_workspace_id: None,
         workspace_id: "ws_13".into(),
         number: 13,
         focused: false,
@@ -1061,6 +1063,7 @@ fn expanded_machine_sidebar_reveals_newly_focused_workspace() {
     let mut update = state.snapshot.as_deref().expect("snapshot").clone();
     update.revision = 2;
     update.workspaces.push(ClientShellWorkspace {
+        parent_workspace_id: None,
         workspace_id: "ws_13".into(),
         number: 13,
         label: "new-space".into(),

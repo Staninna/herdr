@@ -455,41 +455,113 @@ pub(crate) fn render_sidebar(
     );
 }
 
+/// How one workspace sits in a sidebar group.
+///
+/// A parent link (`parent_workspace_id`, set by `workspace create --parent`) wins over
+/// git worktree membership, so a workspace spawned from another one is drawn under it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::client::shell) struct GroupRole {
+    pub(in crate::client::shell) key: String,
+    pub(in crate::client::shell) child: bool,
+    pub(in crate::client::shell) worktree: bool,
+}
+
+/// Longest parent chain followed; deeper chains and cycles stop here.
+const MAX_PARENT_DEPTH: usize = 8;
+
+fn parent_root(
+    snapshot: &ClientShellSnapshot,
+    ids: &HashMap<&str, usize>,
+    index: usize,
+) -> Option<usize> {
+    let mut current = index;
+    for _ in 0..MAX_PARENT_DEPTH {
+        let parent = snapshot.workspaces[current]
+            .parent_workspace_id
+            .as_deref()
+            .and_then(|id| ids.get(id).copied())
+            .filter(|parent| *parent != index);
+        match parent {
+            Some(parent) => current = parent,
+            None => break,
+        }
+    }
+    (current != index).then_some(current)
+}
+
+pub(in crate::client::shell) fn group_roles(
+    snapshot: &ClientShellSnapshot,
+) -> Vec<Option<GroupRole>> {
+    let ids = snapshot
+        .workspaces
+        .iter()
+        .enumerate()
+        .map(|(index, workspace)| (workspace.workspace_id.as_str(), index))
+        .collect::<HashMap<_, _>>();
+    let mut roles = vec![None; snapshot.workspaces.len()];
+    for index in 0..snapshot.workspaces.len() {
+        let Some(root) = parent_root(snapshot, &ids, index) else {
+            continue;
+        };
+        let key = format!("parent:{}", snapshot.workspaces[root].workspace_id);
+        roles[root] = Some(GroupRole {
+            key: key.clone(),
+            child: false,
+            worktree: false,
+        });
+        roles[index] = Some(GroupRole {
+            key,
+            child: true,
+            worktree: false,
+        });
+    }
+    let mut worktree_kinds = HashMap::<&str, (bool, bool)>::new();
+    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+        if roles[index].is_some() {
+            continue;
+        }
+        if let Some(worktree) = &workspace.worktree {
+            let kinds = worktree_kinds.entry(&worktree.key).or_default();
+            if worktree.is_linked_worktree {
+                kinds.1 = true;
+            } else {
+                kinds.0 = true;
+            }
+        }
+    }
+    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
+        if roles[index].is_some() {
+            continue;
+        }
+        let Some(worktree) = &workspace.worktree else {
+            continue;
+        };
+        if worktree_kinds.get(worktree.key.as_str()) == Some(&(true, true)) {
+            roles[index] = Some(GroupRole {
+                key: worktree.key.clone(),
+                child: worktree.is_linked_worktree,
+                worktree: true,
+            });
+        }
+    }
+    roles
+}
+
 pub(crate) fn workspace_entries(
     snapshot: &ClientShellSnapshot,
     collapsed_groups: &HashSet<String>,
 ) -> Vec<WorkspaceEntry> {
+    let roles = group_roles(snapshot);
     let mut members = HashMap::<&str, Vec<usize>>::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        if let Some(worktree) = &workspace.worktree {
-            members.entry(&worktree.key).or_default().push(index);
+    for (index, role) in roles.iter().enumerate() {
+        if let Some(role) = role {
+            members.entry(&role.key).or_default().push(index);
         }
     }
-    let grouped = members
-        .iter()
-        .filter(|(_, indices)| {
-            indices.iter().any(|index| {
-                snapshot.workspaces[*index]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) && indices.iter().any(|index| {
-                snapshot.workspaces[*index]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| !worktree.is_linked_worktree)
-            })
-        })
-        .map(|(key, _)| *key)
-        .collect::<HashSet<_>>();
     let mut emitted = HashSet::<&str>::new();
     let mut entries = Vec::new();
-    for (index, workspace) in snapshot.workspaces.iter().enumerate() {
-        let Some(worktree) = workspace
-            .worktree
-            .as_ref()
-            .filter(|worktree| grouped.contains(worktree.key.as_str()))
-        else {
+    for (index, role) in roles.iter().enumerate() {
+        let Some(role) = role else {
             entries.push(WorkspaceEntry {
                 index,
                 indented: false,
@@ -497,33 +569,30 @@ pub(crate) fn workspace_entries(
             });
             continue;
         };
-        if !emitted.insert(&worktree.key) {
+        if !emitted.insert(&role.key) {
             continue;
         }
-        let Some(group_members) = members.get(worktree.key.as_str()) else {
+        let Some(group_members) = members.get(role.key.as_str()) else {
             continue;
         };
-        for parent in group_members.iter().copied().filter(|member| {
-            snapshot.workspaces[*member]
-                .worktree
-                .as_ref()
-                .is_some_and(|worktree| !worktree.is_linked_worktree)
-        }) {
+        let is_child = |member: &usize| roles[*member].as_ref().is_some_and(|role| role.child);
+        for parent in group_members
+            .iter()
+            .copied()
+            .filter(|member| !is_child(member))
+        {
             entries.push(WorkspaceEntry {
                 index: parent,
                 indented: false,
                 last_child: false,
             });
         }
-        if collapsed_groups.contains(&worktree.key) {
-            if let Some(active) = group_members.iter().copied().find(|member| {
-                let workspace = &snapshot.workspaces[*member];
-                workspace.focused
-                    && workspace
-                        .worktree
-                        .as_ref()
-                        .is_some_and(|worktree| worktree.is_linked_worktree)
-            }) {
+        if collapsed_groups.contains(&role.key) {
+            if let Some(active) = group_members
+                .iter()
+                .copied()
+                .find(|member| is_child(member) && snapshot.workspaces[*member].focused)
+            {
                 entries.push(WorkspaceEntry {
                     index: active,
                     indented: true,
@@ -535,12 +604,7 @@ pub(crate) fn workspace_entries(
         let children = group_members
             .iter()
             .copied()
-            .filter(|member| {
-                snapshot.workspaces[*member]
-                    .worktree
-                    .as_ref()
-                    .is_some_and(|worktree| worktree.is_linked_worktree)
-            })
+            .filter(is_child)
             .collect::<Vec<_>>();
         for (child_index, child) in children.iter().enumerate() {
             entries.push(WorkspaceEntry {
@@ -554,26 +618,33 @@ pub(crate) fn workspace_entries(
 }
 
 fn parent_group_key(snapshot: &ClientShellSnapshot, index: usize) -> Option<String> {
-    let workspace = snapshot.workspaces.get(index)?;
-    let worktree = workspace.worktree.as_ref()?;
-    if worktree.is_linked_worktree {
-        return None;
-    }
-    snapshot
-        .workspaces
-        .iter()
-        .any(|candidate| {
-            candidate.worktree.as_ref().is_some_and(|candidate| {
-                candidate.key == worktree.key && candidate.is_linked_worktree
-            })
-        })
-        .then(|| worktree.key.clone())
+    group_roles(snapshot)
+        .get(index)?
+        .as_ref()
+        .filter(|role| !role.child)
+        .map(|role| role.key.clone())
 }
 
 pub(in crate::client::shell) fn workspace_close_is_group(
     snapshot: &ClientShellSnapshot,
     workspace: &ClientShellWorkspace,
 ) -> bool {
+    // Closing a parent-linked group's head closes only that workspace; its
+    // children move back to the top level. Only worktree groups close together.
+    let Some(index) = snapshot
+        .workspaces
+        .iter()
+        .position(|candidate| candidate.workspace_id == workspace.workspace_id)
+    else {
+        return false;
+    };
+    if group_roles(snapshot)
+        .get(index)
+        .and_then(Option::as_ref)
+        .is_some_and(|role| !role.worktree)
+    {
+        return false;
+    }
     let Some(worktree) = workspace
         .worktree
         .as_ref()
@@ -635,27 +706,26 @@ pub(in crate::client::shell) fn displayed_workspace_status(
     workspace: &ClientShellWorkspace,
     collapsed_groups: &HashSet<String>,
 ) -> crate::api::schema::AgentStatus {
-    let Some(worktree) = workspace
-        .worktree
-        .as_ref()
-        .filter(|worktree| !worktree.is_linked_worktree)
+    let roles = group_roles(snapshot);
+    let Some(key) = snapshot
+        .workspaces
+        .iter()
+        .position(|candidate| candidate.workspace_id == workspace.workspace_id)
+        .and_then(|index| roles.get(index)?.as_ref())
+        .filter(|role| !role.child)
+        .map(|role| role.key.as_str())
     else {
         return workspace.agent_status;
     };
-    if !collapsed_groups.contains(&worktree.key) {
+    if !collapsed_groups.contains(key) {
         return workspace.agent_status;
     }
     snapshot
         .workspaces
         .iter()
-        .filter(|candidate| {
-            candidate.worktree.as_ref().is_some_and(|member| {
-                member.key == worktree.key
-                    && (member.is_linked_worktree
-                        || candidate.workspace_id == workspace.workspace_id)
-            })
-        })
-        .map(|candidate| candidate.agent_status)
+        .zip(&roles)
+        .filter(|(_, role)| role.as_ref().is_some_and(|role| role.key == key))
+        .map(|(candidate, _)| candidate.agent_status)
         .max_by_key(|status| status_priority(*status))
         .unwrap_or(workspace.agent_status)
 }

@@ -26,6 +26,8 @@ pub(crate) use super::unix_common::{
 #[cfg(test)]
 mod config_file_tests;
 
+mod host_stats;
+pub(crate) use host_stats::host_counters;
 mod shutdown;
 pub(crate) use shutdown::monitor_host_shutdown;
 

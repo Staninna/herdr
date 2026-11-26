@@ -31,6 +31,26 @@ pub const AGENT_VIEW_PROJECTION_CAPABILITY: &str = "agent_view_projection";
 pub const AGENT_VIEW_PROJECTION_KIND: &str = "endpoint.agent-view.v1";
 pub const AGENT_COMPLETIONS_CAPABILITY: &str = "agent_completions";
 pub const AGENT_COMPLETIONS_KIND: &str = "endpoint.agent-completions.v1";
+/// fork: periodic CPU and memory of the endpoint's host; older clients ignore it.
+pub const HOST_STATS_KIND: &str = "endpoint.host-stats.v1";
+
+/// CPU and memory of the server's memory-limited cgroup, or of the whole host.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EndpointHostStats {
+    /// cgroup name such as `user-1001.slice`, or `host`.
+    pub scope: String,
+    /// CPU used over the last interval, in tenths of a percent of the scope's capacity.
+    pub cpu_permille: u32,
+    pub memory_used_bytes: u64,
+    pub memory_limit_bytes: u64,
+}
+
+pub fn host_stats_message(stats: &EndpointHostStats) -> serde_json::Result<ServerMessage> {
+    Ok(ServerMessage::EndpointControl {
+        kind: HOST_STATS_KIND.into(),
+        data: serde_json::to_string(stats)?,
+    })
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EndpointAgentCompletions {

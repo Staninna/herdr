@@ -1,0 +1,170 @@
+//! fork: workspaces drawn under the workspace they were spawned from, and remote host stats.
+
+use super::endpoints::state_with_remote;
+use super::*;
+use crate::client::shell::sidebar::{
+    displayed_workspace_status, group_roles, workspace_close_is_group, workspace_entries,
+};
+
+fn workspaces(parents: &[Option<&str>]) -> ClientShellSnapshot {
+    let mut projected = snapshot();
+    projected.workspaces = parents
+        .iter()
+        .enumerate()
+        .map(|(index, parent)| {
+            let mut workspace = projected.workspaces[0].clone();
+            workspace.workspace_id = format!("ws_{}", index + 1);
+            workspace.number = index + 1;
+            workspace.focused = index == 0;
+            workspace.worktree = None;
+            workspace.parent_workspace_id = parent.map(str::to_owned);
+            workspace
+        })
+        .collect();
+    projected
+}
+
+fn layout(snapshot: &ClientShellSnapshot, collapsed: &[&str]) -> Vec<(String, bool)> {
+    let collapsed = collapsed.iter().map(|key| key.to_string()).collect();
+    workspace_entries(snapshot, &collapsed)
+        .into_iter()
+        .map(|entry| {
+            (
+                snapshot.workspaces[entry.index].workspace_id.clone(),
+                entry.indented,
+            )
+        })
+        .collect()
+}
+
+fn ids(rows: &[(&str, bool)]) -> Vec<(String, bool)> {
+    rows.iter()
+        .map(|(id, indented)| (id.to_string(), *indented))
+        .collect()
+}
+
+#[test]
+fn children_are_drawn_under_their_parent() {
+    // ws_3 was spawned from ws_1 but sits after ws_2 in herdr's order.
+    let snapshot = workspaces(&[None, None, Some("ws_1"), Some("ws_1")]);
+    assert_eq!(
+        layout(&snapshot, &[]),
+        ids(&[
+            ("ws_1", false),
+            ("ws_3", true),
+            ("ws_4", true),
+            ("ws_2", false)
+        ])
+    );
+}
+
+#[test]
+fn grandchildren_flatten_under_the_root_and_missing_parents_are_ignored() {
+    let snapshot = workspaces(&[None, Some("ws_1"), Some("ws_2"), Some("gone")]);
+    assert_eq!(
+        layout(&snapshot, &[]),
+        ids(&[
+            ("ws_1", false),
+            ("ws_2", true),
+            ("ws_3", true),
+            ("ws_4", false)
+        ])
+    );
+}
+
+#[test]
+fn a_parent_cycle_does_not_hang_or_hide_workspaces() {
+    let snapshot = workspaces(&[Some("ws_2"), Some("ws_1")]);
+    assert_eq!(layout(&snapshot, &[]).len(), 2);
+}
+
+#[test]
+fn collapsing_a_parent_group_keeps_only_the_focused_child() {
+    let mut snapshot = workspaces(&[None, Some("ws_1"), Some("ws_1")]);
+    assert_eq!(layout(&snapshot, &["parent:ws_1"]), ids(&[("ws_1", false)]));
+    snapshot.workspaces[0].focused = false;
+    snapshot.workspaces[2].focused = true;
+    assert_eq!(
+        layout(&snapshot, &["parent:ws_1"]),
+        ids(&[("ws_1", false), ("ws_3", true)])
+    );
+}
+
+#[test]
+fn a_collapsed_parent_shows_its_childrens_most_urgent_status() {
+    let mut snapshot = workspaces(&[None, Some("ws_1")]);
+    snapshot.workspaces[0].agent_status = crate::api::schema::AgentStatus::Idle;
+    snapshot.workspaces[1].agent_status = crate::api::schema::AgentStatus::Blocked;
+    let collapsed = HashSet::from(["parent:ws_1".to_string()]);
+    assert_eq!(
+        displayed_workspace_status(&snapshot, &snapshot.workspaces[0], &collapsed),
+        crate::api::schema::AgentStatus::Blocked
+    );
+}
+
+#[test]
+fn a_parent_link_wins_over_a_worktree_group() {
+    let mut snapshot = workspaces(&[None, None, Some("ws_1")]);
+    for (index, linked) in [(1, false), (2, true)] {
+        snapshot.workspaces[index].worktree = Some(ClientShellWorktree {
+            key: "repo".into(),
+            label: "repo".into(),
+            is_linked_worktree: linked,
+        });
+    }
+    let roles = group_roles(&snapshot);
+    // ws_2's worktree group lost its only linked member, so it is no group at all.
+    assert!(roles[1].is_none());
+    assert!(roles[2]
+        .as_ref()
+        .is_some_and(|role| role.child && !role.worktree));
+    assert!(!workspace_close_is_group(
+        &snapshot,
+        &snapshot.workspaces[0]
+    ));
+}
+
+fn rendered_text(state: &mut ClientShellState) -> String {
+    let frame = state.compose(100, 40).expect("frame");
+    frame
+        .cells
+        .chunks(frame.width as usize)
+        .map(|row| {
+            row.iter()
+                .map(|cell| cell.symbol.as_str())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn stats() -> crate::protocol::endpoint::EndpointHostStats {
+    crate::protocol::endpoint::EndpointHostStats {
+        scope: "user-1001.slice".into(),
+        cpu_permille: 234,
+        memory_used_bytes: 11 << 30,
+        memory_limit_bytes: 12 << 30,
+    }
+}
+
+#[test]
+fn remote_host_stats_show_under_the_machines() {
+    let (mut state, remote) = state_with_remote();
+    assert!(!rendered_text(&mut state).contains("cpu"));
+    assert!(state.set_endpoint_host_stats(&remote, stats()));
+    let text = rendered_text(&mut state);
+    assert!(text.contains("user-1001.slice"), "{text}");
+    assert!(text.contains(" 23%"), "{text}");
+    assert!(text.contains("11.0/12.0G"), "{text}");
+    assert!(
+        !state.set_endpoint_host_stats(&remote, stats()),
+        "same stats need no repaint"
+    );
+}
+
+#[test]
+fn local_host_stats_are_never_shown() {
+    let (mut state, _) = state_with_remote();
+    assert!(!state.set_endpoint_host_stats(&ClientEndpointId::Local, stats()));
+    assert!(!rendered_text(&mut state).contains("cpu"));
+}

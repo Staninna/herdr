@@ -169,6 +169,8 @@ const CLIENT_ACCEPT_POLL_INTERVAL: Duration = Duration::from_millis(250);
 // Split shell redraws need several early updates; sustained output still coalesces.
 const INTERACTIVE_RENDER_BUDGET: u8 = 16;
 const INTERACTIVE_RENDER_WINDOW: Duration = Duration::from_millis(32);
+/// fork: how often client shells get the host's CPU and memory.
+const HOST_STATS_INTERVAL: Duration = Duration::from_secs(5);
 
 // ---------------------------------------------------------------------------
 // Headless server
@@ -204,6 +206,9 @@ pub struct HeadlessServer {
     native_graphics: native_graphics::NativeGraphics,
     interactive_input_deadlines: HashMap<crate::layout::PaneId, Instant>,
     interactive_render_budget: Option<(Instant, u8)>,
+    /// fork: CPU/memory sampler for the host-stats control, and when it next runs.
+    host_stats: crate::host_stats::HostStatsSampler,
+    host_stats_due: Instant,
     #[cfg(unix)]
     next_client_id: u64,
     /// The client currently driving session-wide host presentation and side effects.
@@ -361,6 +366,8 @@ impl HeadlessServer {
             native_graphics: Default::default(),
             interactive_input_deadlines: HashMap::new(),
             interactive_render_budget: None,
+            host_stats: Default::default(),
+            host_stats_due: Instant::now(),
             #[cfg(unix)]
             next_client_id: 1,
             foreground_client_id: None,
@@ -435,6 +442,7 @@ impl HeadlessServer {
             crate::render_prof::event("loop.tick");
             crate::render_prof::flush_if_due();
             self.app.reap_finished_detached_processes();
+            self.send_host_stats();
 
             // If shutdown has been initiated, complete it and exit.
             if self.shutting_down {
@@ -1561,6 +1569,39 @@ impl HeadlessServer {
         }
         self.app.state.request_client_config_reload = false;
         self.send_to_all_clients(ServerMessage::ReloadSoundConfig);
+    }
+
+    /// fork: samples CPU and memory every few seconds and sends them to client shells.
+    /// The loop wakes at least every `CLIENT_ACCEPT_POLL_INTERVAL`, so the cadence holds.
+    fn send_host_stats(&mut self) {
+        let now = Instant::now();
+        if now < self.host_stats_due {
+            return;
+        }
+        self.host_stats_due = now + HOST_STATS_INTERVAL;
+        let Some(stats) = crate::platform::host_counters()
+            .and_then(|counters| self.host_stats.sample(now, counters))
+        else {
+            return;
+        };
+        let framed = match crate::protocol::endpoint::host_stats_message(&stats)
+            .map_err(io::Error::other)
+            .and_then(|message| Self::frame_server_message(&message).map_err(io::Error::other))
+        {
+            Ok(framed) => framed,
+            Err(err) => {
+                warn!(err = %err, "failed to frame host stats");
+                return;
+            }
+        };
+        for client in self.clients.values() {
+            if client.shell_snapshot.is_none() {
+                continue;
+            }
+            if let Some(writer) = client.writer.as_ref() {
+                let _ = writer.control.send(framed.clone());
+            }
+        }
     }
 
     /// Encodes a server message into a length-prefixed frame.
