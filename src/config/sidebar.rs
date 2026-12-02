@@ -472,11 +472,12 @@ impl Default for SpacesSidebarConfig {
     }
 }
 
-/// fork: upstream's two rows, plus a CI mark (`$ci`, set over the API, such as by a CI
-/// watcher), and a remote workspace's OOM kills and memory (`$oom`, `$mem`). A token
+/// fork: upstream's two rows, plus what waits on the user (`$need`, set over the API), a CI
+/// mark (`$ci`, set over the API, such as by a CI watcher), and a remote workspace's OOM kills and memory (`$oom`, `$mem`). A token
 /// that has no value is left out, so a plain workspace looks as upstream draws it.
 const FORK_SPACE_ROWS: &str = r##"rows = [
   ["state_icon", "workspace",
+   { token = "$need", fg = "#fab387", bold = true },
    { token = "$ci", fg = "#f9e2af", rules = [{ contains = "✗", fg = "#f38ba8" }, { contains = "✓", fg = "#a6e3a1" }] },
    { token = "$oom", fg = "#f38ba8", bold = true },
    { token = "$mem", dim = true }],
@@ -522,12 +523,16 @@ mod tests {
         );
         assert!(config.agents.rows_by_agent.is_empty());
         assert_eq!(config.agents.row_gap, 0);
-        // fork: the first row adds `$ci`, `$oom` and `$mem` after upstream's two tokens.
+        // fork: the first row adds `$need`, `$ci`, `$oom` and `$mem` after upstream's two tokens.
         assert_eq!(
             config.spaces.rows[0][..2],
             [SpaceSidebarToken::StateIcon, SpaceSidebarToken::Workspace]
         );
-        assert_eq!(config.spaces.rows[0].len(), 5);
+        assert_eq!(config.spaces.rows[0].len(), 6);
+        assert!(matches!(
+            &config.spaces.rows[0][2],
+            SpaceSidebarToken::Styled { token, .. } if **token == SpaceSidebarToken::Custom("need".into())
+        ));
         assert_eq!(
             config.spaces.rows[1],
             vec![SpaceSidebarToken::Branch, SpaceSidebarToken::GitStatus]
