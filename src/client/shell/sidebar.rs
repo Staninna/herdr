@@ -793,9 +793,13 @@ pub(in crate::client::shell) fn workspace_rows(
             token_values.insert("ci".into(), ci.1.clone());
         }
     }
-    // fork: a remote workspace's own memory and OOM kills, as `$mem` and `$oom`.
+    // fork: a remote workspace's own memory, OOM kills and CPU, as `$mem`, `$oom` and
+    // `$cpu` (from 1% of one CPU, so an idle workspace shows none).
     if let Some(load) = load {
         token_values.insert("mem".into(), format_memory(load.memory_bytes));
+        if load.cpu_permille >= 10 {
+            token_values.insert("cpu".into(), format!("{}%", load.cpu_permille / 10));
+        }
         if load.oom_kills > 0 {
             token_values.insert("oom".into(), format!("oom×{}", load.oom_kills));
         }

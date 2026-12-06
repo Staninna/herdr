@@ -1584,7 +1584,11 @@ impl HeadlessServer {
         else {
             return;
         };
-        stats.workspaces = crate::platform::workspace_loads(&self.workspace_pane_pids());
+        stats.workspaces = self
+            .host_stats
+            .workspace_cpu(crate::platform::workspace_loads(
+                &self.workspace_pane_pids(),
+            ));
         let framed = match crate::protocol::endpoint::host_stats_message(&stats)
             .map_err(io::Error::other)
             .and_then(|message| Self::frame_server_message(&message).map_err(io::Error::other))

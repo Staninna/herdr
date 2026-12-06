@@ -60,6 +60,19 @@ pub struct EndpointWorkspaceLoad {
     /// OOM kills inside those cgroups since they started.
     #[serde(default)]
     pub oom_kills: u64,
+    /// fork: CPU used over the last interval, in tenths of a percent of one CPU, so 2000 is
+    /// two CPUs busy; 0 from older servers.
+    #[serde(default, skip_serializing_if = "is_zero_u32")]
+    pub cpu_permille: u32,
+    /// CPU time each source (a cgroup, or a process in the server's own cgroup) has used, in
+    /// microseconds: the server's own counters for `cpu_permille`, never sent. Kept apart so
+    /// a source that comes or goes between samples doesn't move the others' rate.
+    #[serde(skip)]
+    pub cpu_sources: Vec<(String, u64)>,
+}
+
+fn is_zero_u32(value: &u32) -> bool {
+    *value == 0
 }
 
 fn is_zero(value: &u64) -> bool {
