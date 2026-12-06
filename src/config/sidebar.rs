@@ -47,6 +47,14 @@ pub struct SidebarTokenColor {
 }
 
 impl SidebarTokenColor {
+    /// fork: a colour from code, such as an agent state's, for a token no config names.
+    pub(crate) fn from_ratatui(color: ratatui::style::Color) -> Option<Self> {
+        match color {
+            ratatui::style::Color::Rgb(r, g, b) => Some(Self { r, g, b }),
+            _ => None,
+        }
+    }
+
     pub(crate) fn ratatui(self) -> ratatui::style::Color {
         ratatui::style::Color::Rgb(self.r, self.g, self.b)
     }

@@ -244,3 +244,105 @@ fn memory_is_short_for_a_sidebar_row() {
     assert_eq!(format_memory(1000 << 20), "1.0G");
     assert_eq!(format_memory((37 << 30) / 10), "3.7G");
 }
+
+#[test]
+fn a_workspace_folds_its_workers_out_and_a_worker_line_goes_to_its_pane() {
+    let (mut state, remote) = state_with_remote();
+    let mut projected = snapshot();
+    projected.boot_id = "remote-boot".into();
+    let tab = projected.tabs[0].clone();
+    projected.tabs = ["master", "fixer"]
+        .iter()
+        .enumerate()
+        .map(|(index, label)| ClientShellTab {
+            tab_id: format!("tab_{}", index + 1),
+            number: index + 1,
+            label: (*label).into(),
+            ..tab.clone()
+        })
+        .collect();
+    let agent = |pane: &str, tab: &str, status, tokens: Vec<(String, String)>| ClientShellAgent {
+        pane_id: pane.into(),
+        workspace_id: "ws_1".into(),
+        tab_id: tab.into(),
+        name: None,
+        display_agent: Some("claude".into()),
+        agent: Some("claude".into()),
+        title: None,
+        terminal_title: None,
+        terminal_title_stripped: None,
+        agent_status: status,
+        state_change_seq: 0,
+        state_labels: Vec::new(),
+        tokens,
+        focused: false,
+    };
+    // In tab order, whatever order the server lists them in.
+    projected.agents = vec![
+        agent(
+            "pane_2",
+            "tab_2",
+            AgentStatus::Working,
+            vec![("worker".into(), "busy · fix the tests".into())],
+        ),
+        agent("pane_1", "tab_1", AgentStatus::Idle, Vec::new()),
+    ];
+    state.set_endpoint_snapshot(&remote, Box::new(projected));
+    let text = rendered_text(&mut state);
+    assert!(!text.contains("fixer · busy"), "folded by default: {text}");
+    let toggle = state
+        .hits
+        .worker_toggles
+        .iter()
+        .find(|(_, endpoint, _)| *endpoint == remote)
+        .map(|(rect, _, _)| *rect)
+        .expect("a toggle on a workspace with two agents");
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: toggle.x,
+        row: toggle.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let text = rendered_text(&mut state);
+    let sidebar = text
+        .lines()
+        .map(|line| line.split('│').next().unwrap_or("").trim().to_owned())
+        .collect::<Vec<_>>();
+    let master = sidebar
+        .iter()
+        .position(|line| line == "○ master · idle")
+        .unwrap_or_else(|| panic!("{}", sidebar.join("\n")));
+    // A worker's line wraps rather than being cut.
+    assert_eq!(
+        sidebar[master + 1..master + 3],
+        ["● fixer · busy ·", "fix the tests"],
+        "{}",
+        sidebar.join("\n")
+    );
+    let (line, _, pane) = state
+        .hits
+        .workers
+        .iter()
+        .find(|(_, endpoint, _)| *endpoint == remote)
+        .cloned()
+        .expect("worker hits");
+    assert_eq!((usize::from(line.y), pane.as_str()), (master, "pane_1"));
+    let fixer = state.hits.workers[1].0;
+    let outcome = state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: fixer.x + 4,
+        row: fixer.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    assert!(
+        matches!(
+            outcome.actions.as_slice(),
+            [ClientShellAction::ActivateEndpoint {
+                endpoint_id,
+                target: Some(ClientEndpointFocusTarget::Pane(pane)),
+            }] if endpoint_id == &remote && pane == "pane_2"
+        ),
+        "{:?}",
+        outcome.actions
+    );
+}

@@ -254,6 +254,8 @@ pub(crate) fn render_sidebar(
                             entry.indented,
                             &config.spaces,
                             None,
+                            state.collapsed_groups,
+                            palette,
                         );
                         workspace_height(
                             &rows,
@@ -333,6 +335,8 @@ pub(crate) fn render_sidebar(
             entry.indented,
             &config.spaces,
             None,
+            state.collapsed_groups,
+            palette,
         );
         let row_height = row_heights[entry_position].min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
@@ -349,6 +353,20 @@ pub(crate) fn render_sidebar(
             buffer.set_style(rect, Style::default().bg(palette.surface1));
         } else if workspace.focused {
             buffer.set_style(rect, Style::default().bg(palette.active_row_bg));
+        }
+        for (worker, pane_id) in worker_hits(
+            snapshot,
+            &workspace.workspace_id,
+            state.collapsed_groups,
+            &rows,
+            entry,
+            rect,
+            status,
+            config.status_indicators,
+            palette,
+        ) {
+            hits.workers
+                .push((worker, ClientEndpointId::Local, pane_id));
         }
         render_workspace_rows(
             buffer,
@@ -371,6 +389,17 @@ pub(crate) fn render_sidebar(
             state.collapsed_groups,
             palette,
         );
+        if let Some((toggle, key)) = render_workers_toggle(
+            buffer,
+            rect,
+            snapshot,
+            &workspace.workspace_id,
+            state.collapsed_groups,
+            palette,
+        ) {
+            hits.worker_toggles
+                .push((toggle, ClientEndpointId::Local, key));
+        }
         hits.workspaces.push(WorkspaceHit {
             rect,
             endpoint_id: ClientEndpointId::Local,
@@ -770,6 +799,8 @@ pub(in crate::client::shell) fn workspace_rows(
     indented: bool,
     config: &SpacesSidebarConfig,
     load: Option<&crate::protocol::endpoint::EndpointWorkspaceLoad>,
+    open: &HashSet<String>,
+    palette: &Palette,
 ) -> Vec<Vec<crate::ui::ResolvedToken>> {
     let label = if indented && !workspace.custom_label {
         workspace
@@ -804,7 +835,7 @@ pub(in crate::client::shell) fn workspace_rows(
             token_values.insert("oom".into(), format!("oom×{}", load.oom_kills));
         }
     }
-    crate::ui::sidebar_space_rows(
+    let mut rows = crate::ui::sidebar_space_rows(
         config,
         crate::ui::SpaceTokenContext {
             workspace: label,
@@ -814,7 +845,147 @@ pub(in crate::client::shell) fn workspace_rows(
             tokens: &token_values,
             suppress_git_details: indented,
         },
-    )
+    );
+    if open.contains(&workers_key(&workspace.workspace_id)) {
+        rows.extend(
+            workspace_workers(snapshot, &workspace.workspace_id)
+                .into_iter()
+                .map(|agent| worker_row(snapshot, agent, palette)),
+        );
+    }
+    rows
+}
+
+/// fork: the key of a workspace's workers fold-out in the sidebar's fold set, where it
+/// means open, as a group's key there means folded.
+fn workers_key(workspace_id: &str) -> String {
+    format!("workers:{workspace_id}")
+}
+
+/// fork: a workspace's agents in tab order, for its workers fold-out; none with fewer
+/// than two, which the workspace's own row already shows.
+fn workspace_workers<'a>(
+    snapshot: &'a ClientShellSnapshot,
+    workspace_id: &str,
+) -> Vec<&'a crate::protocol::ClientShellAgent> {
+    let tab_number = |tab_id: &str| {
+        snapshot
+            .tabs
+            .iter()
+            .find(|tab| tab.tab_id == tab_id)
+            .map_or(usize::MAX, |tab| tab.number)
+    };
+    let mut agents = snapshot
+        .agents
+        .iter()
+        .filter(|agent| agent.workspace_id == workspace_id)
+        .collect::<Vec<_>>();
+    if agents.len() < 2 {
+        return Vec::new();
+    }
+    agents.sort_by_key(|agent| tab_number(&agent.tab_id));
+    agents
+}
+
+/// fork: one worker's line, `● <tab> · <worker>`: its state's icon and colour, its tab's
+/// name, then its pane's `worker` token (such as a coordinator's `busy · <task>`), else
+/// its state.
+fn worker_row(
+    snapshot: &ClientShellSnapshot,
+    agent: &crate::protocol::ClientShellAgent,
+    palette: &Palette,
+) -> Vec<crate::ui::ResolvedToken> {
+    use crate::ui::{ResolvedToken, ResolvedTokenKind};
+    let name = snapshot
+        .tabs
+        .iter()
+        .find(|tab| tab.tab_id == agent.tab_id)
+        .map(|tab| tab.label.as_str())
+        .or(agent.name.as_deref())
+        .or(agent.display_agent.as_deref())
+        .unwrap_or("agent");
+    let detail = agent
+        .tokens
+        .iter()
+        .find(|(key, _)| key == "worker")
+        .map_or(status_text(agent.agent_status), |(_, value)| value.as_str());
+    let fg =
+        crate::config::SidebarTokenColor::from_ratatui(status_color(agent.agent_status, palette));
+    let token = |text: String, dim| ResolvedToken {
+        kind: ResolvedTokenKind::Custom(text),
+        style: crate::config::SidebarTokenStyle {
+            fg,
+            bold: None,
+            dim: Some(dim),
+        },
+    };
+    vec![
+        token(format!("{} {name}", status_dot(agent.agent_status)), false),
+        token(detail.to_owned(), true),
+    ]
+}
+
+/// fork: the workers fold-out's toggle, left of a group's, on a workspace with two or
+/// more agents.
+pub(in crate::client::shell) fn render_workers_toggle(
+    buffer: &mut Buffer,
+    workspace_rect: Rect,
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    open: &HashSet<String>,
+    palette: &Palette,
+) -> Option<(Rect, String)> {
+    if workspace_workers(snapshot, workspace_id).is_empty() || workspace_rect.width < 3 {
+        return None;
+    }
+    let key = workers_key(workspace_id);
+    let toggle = Rect::new(workspace_rect.right() - 2, workspace_rect.y, 1, 1);
+    put_text(
+        buffer,
+        toggle.x,
+        toggle.y,
+        1,
+        if open.contains(&key) { "▾" } else { "▸" },
+        Style::default().fg(palette.overlay1),
+    );
+    Some((toggle, key))
+}
+
+/// fork: where each open worker line of a workspace drawn in `area` is, with its pane,
+/// for a click to focus it. The worker rows are the workspace's last rows.
+pub(in crate::client::shell) fn worker_hits(
+    snapshot: &ClientShellSnapshot,
+    workspace_id: &str,
+    open: &HashSet<String>,
+    rows: &[Vec<crate::ui::ResolvedToken>],
+    entry: &WorkspaceEntry,
+    area: Rect,
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+    palette: &Palette,
+) -> Vec<(Rect, String)> {
+    if !open.contains(&workers_key(workspace_id)) {
+        return Vec::new();
+    }
+    let workers = workspace_workers(snapshot, workspace_id);
+    let lines = workspace_row_lines(
+        rows, entry, area.width, status, indicators, false, false, palette,
+    );
+    let first = rows.len().saturating_sub(workers.len());
+    let mut y = area.y + lines[..first].iter().map(Vec::len).sum::<usize>() as u16;
+    let mut hits = Vec::new();
+    for (agent, row_lines) in workers.iter().zip(&lines[first..]) {
+        let height = (row_lines.len() as u16).min(area.bottom().saturating_sub(y));
+        if height == 0 {
+            break;
+        }
+        hits.push((
+            Rect::new(area.x, y, area.width, height),
+            agent.pane_id.clone(),
+        ));
+        y += height;
+    }
+    hits
 }
 
 /// `840M`, `1.2G`: short enough for a sidebar row.
@@ -851,6 +1022,23 @@ fn workspace_lines(
     dragged: bool,
     palette: &Palette,
 ) -> Vec<Vec<ratatui::text::Span<'static>>> {
+    workspace_row_lines(
+        rows, entry, width, status, indicators, focused, dragged, palette,
+    )
+    .concat()
+}
+
+/// fork: each of a workspace's rows as the lines it wraps into.
+fn workspace_row_lines(
+    rows: &[Vec<crate::ui::ResolvedToken>],
+    entry: &WorkspaceEntry,
+    width: u16,
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+    focused: bool,
+    dragged: bool,
+    palette: &Palette,
+) -> Vec<Vec<Vec<ratatui::text::Span<'static>>>> {
     let highlighted = focused || dragged;
     let workspace_style = Style::default()
         .fg(if highlighted {
@@ -873,7 +1061,7 @@ fn workspace_lines(
         |line| usize::from(width.saturating_sub(2 + workspace_line_prefix(entry, line).1));
     rows.iter()
         .enumerate()
-        .flat_map(|(row_index, row)| {
+        .map(|(row_index, row)| {
             crate::ui::wrapped_token_lines(
                 row,
                 (
