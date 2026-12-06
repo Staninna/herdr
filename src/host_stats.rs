@@ -16,8 +16,11 @@ pub(crate) struct HostCounters {
     pub(crate) cpu_usage_usec: u64,
     /// CPUs the scope may use, in thousandths of a CPU.
     pub(crate) cpu_capacity_millicores: u64,
+    /// Memory in use, without page cache the kernel can drop.
     pub(crate) memory_used_bytes: u64,
     pub(crate) memory_limit_bytes: u64,
+    /// That page cache, on top of `memory_used_bytes`.
+    pub(crate) memory_cache_bytes: u64,
 }
 
 #[derive(Debug, Default)]
@@ -46,6 +49,7 @@ impl HostStatsSampler {
             cpu_permille: u32::try_from(cpu_permille).unwrap_or(1000),
             memory_used_bytes: counters.memory_used_bytes,
             memory_limit_bytes: counters.memory_limit_bytes,
+            memory_cache_bytes: counters.memory_cache_bytes,
             workspaces: Vec::new(),
         })
     }
@@ -64,6 +68,7 @@ mod tests {
             cpu_capacity_millicores: 2000,
             memory_used_bytes: 3,
             memory_limit_bytes: 4,
+            memory_cache_bytes: 1,
         }
     }
 
@@ -78,7 +83,14 @@ mod tests {
         // 0.5 CPU-seconds in 1 second on 2 CPUs is 25%.
         assert_eq!(stats.cpu_permille, 250);
         assert_eq!(stats.scope, "user-1001.slice");
-        assert_eq!((stats.memory_used_bytes, stats.memory_limit_bytes), (3, 4));
+        assert_eq!(
+            (
+                stats.memory_used_bytes,
+                stats.memory_limit_bytes,
+                stats.memory_cache_bytes
+            ),
+            (3, 4, 1)
+        );
     }
 
     #[test]

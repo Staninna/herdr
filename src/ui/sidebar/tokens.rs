@@ -584,4 +584,144 @@ rows = [[{ token = "$load", rules = [{ lt = 50, hide = true }] }], ["workspace"]
             ))]]
         );
     }
+
+    // fork: space rows wrap instead of cutting tokens.
+    mod wrapping {
+        use super::super::ResolvedTokenKind::{Custom, GitStatus, StateIcon, Workspace};
+        use super::*;
+        use ratatui::style::{Color, Style};
+        use ratatui::text::Span;
+
+        fn wrap(
+            tokens: &[ResolvedTokenKind],
+            first: usize,
+            rest: usize,
+        ) -> Vec<Vec<Span<'static>>> {
+            let tokens = tokens
+                .iter()
+                .cloned()
+                .map(ResolvedToken::unstyled)
+                .collect::<Vec<_>>();
+            super::super::super::wrapped_token_lines(
+                &tokens,
+                ("●", Style::default().fg(Color::Green)),
+                Style::default(),
+                Style::default().fg(Color::Red),
+                Style::default(),
+                Style::default().fg(Color::Blue),
+                &super::super::super::Palette::catppuccin(),
+                first,
+                rest,
+            )
+        }
+
+        fn text(lines: &[Vec<Span<'static>>]) -> Vec<String> {
+            lines
+                .iter()
+                .map(|line| line.iter().map(|span| span.content.as_ref()).collect())
+                .collect()
+        }
+
+        fn workspace(name: &str) -> Vec<ResolvedTokenKind> {
+            vec![StateIcon, Workspace(name.into())]
+        }
+
+        fn stats() -> Vec<ResolvedTokenKind> {
+            vec![
+                Custom("needs input".into()),
+                Custom("ci 3/7 4m".into()),
+                Custom("3.7G".into()),
+            ]
+        }
+
+        #[test]
+        fn a_row_that_fits_stays_one_line() {
+            assert_eq!(
+                text(&wrap(&stats(), 40, 40)),
+                ["needs input · ci 3/7 4m · 3.7G"]
+            );
+            assert_eq!(text(&wrap(&workspace("repo"), 40, 40)), ["● repo"]);
+        }
+
+        #[test]
+        fn tokens_that_do_not_fit_start_the_next_line_without_a_separator() {
+            assert_eq!(
+                text(&wrap(&stats(), 16, 16)),
+                ["needs input", "ci 3/7 4m · 3.7G"]
+            );
+            assert_eq!(
+                text(&wrap(&stats(), 12, 12)),
+                ["needs input", "ci 3/7 4m", "3.7G"]
+            );
+            let git = [
+                Custom("branch".into()),
+                GitStatus {
+                    ahead: 2,
+                    behind: 1,
+                },
+            ];
+            assert_eq!(text(&wrap(&git, 10, 10)), ["branch", "↑2 ↓1"]);
+        }
+
+        #[test]
+        fn long_tokens_break_at_words_then_anywhere() {
+            let name = workspace("a very long workspace name");
+            assert_eq!(
+                text(&wrap(&name, 18, 16)),
+                ["● a very long", "workspace name"]
+            );
+            assert_eq!(
+                text(&wrap(&workspace("abcdefghijklmnopqrstuvwxyz"), 10, 8)),
+                ["● abcdefgh", "ijklmnop", "qrstuvwx", "yz"]
+            );
+        }
+
+        #[test]
+        fn wrapping_never_cuts_or_overflows_and_keeps_styles() {
+            let mut row = workspace("a very long workspace name");
+            row.extend(stats());
+            // From the longest word up: narrower lines break words, as tested above.
+            for width in 9..40 {
+                let lines = wrap(&row, width, width);
+                let joined = text(&lines).join(" ");
+                assert!(!joined.contains('…'), "{width}: {joined}");
+                for word in [
+                    "a",
+                    "very",
+                    "long",
+                    "workspace",
+                    "name",
+                    "needs",
+                    "3/7",
+                    "3.7G",
+                ] {
+                    assert!(joined.contains(word), "{width}: {joined}");
+                }
+                for line in text(&lines) {
+                    assert!(
+                        super::super::super::display_width(&line) <= width,
+                        "{width}: {line:?}"
+                    );
+                    assert!(!line.starts_with(' '), "{width}: {line:?}");
+                }
+                for span in lines.iter().flatten() {
+                    let expected = if matches!(span.content.trim(), "" | "·") {
+                        span.style.fg
+                    } else if "a very long workspace name".contains(span.content.trim()) {
+                        Some(Color::Red)
+                    } else if span.content == "●" {
+                        Some(Color::Green)
+                    } else {
+                        Some(Color::Blue)
+                    };
+                    assert_eq!(span.style.fg, expected, "{width}: {span:?}");
+                }
+            }
+        }
+
+        #[test]
+        fn too_narrow_to_wrap_truncates_as_before() {
+            assert_eq!(text(&wrap(&stats(), 3, 3)).len(), 1);
+        }
+    }
 }

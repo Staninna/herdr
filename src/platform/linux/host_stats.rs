@@ -40,32 +40,49 @@ fn limited_cgroup(proc_self_cgroup: &str) -> Option<(PathBuf, u64)> {
 }
 
 fn cgroup_counters(dir: &Path, limit: u64, cpus: u64) -> Option<HostCounters> {
+    let (memory_used_bytes, memory_cache_bytes) = cgroup_memory(dir)?;
     Some(HostCounters {
         scope: dir.file_name()?.to_string_lossy().into_owned(),
-        cpu_usage_usec: cpu_stat_usage_usec(&read(&dir.join("cpu.stat"))?)?,
+        cpu_usage_usec: keyed_value(&read(&dir.join("cpu.stat"))?, "usage_usec")?,
         cpu_capacity_millicores: read(&dir.join("cpu.max"))
             .and_then(|max| cpu_max_millicores(&max))
             .unwrap_or(cpus * 1000),
-        memory_used_bytes: read(&dir.join("memory.current"))?.trim().parse().ok()?,
+        memory_used_bytes,
         memory_limit_bytes: limit,
+        memory_cache_bytes,
     })
 }
 
+/// A cgroup's `memory.current` split into `(used, cache)`: the cache is its
+/// `inactive_file`, page cache the kernel drops first when memory runs short.
+fn cgroup_memory(dir: &Path) -> Option<(u64, u64)> {
+    let current: u64 = read(&dir.join("memory.current"))?.trim().parse().ok()?;
+    let inactive_file = read(&dir.join("memory.stat"))
+        .and_then(|stat| keyed_value(&stat, "inactive_file"))
+        .unwrap_or(0);
+    let cache = inactive_file.min(current);
+    Some((current - cache, cache))
+}
+
 fn host_wide_counters(cpus: u64) -> Option<HostCounters> {
-    let (memory_limit_bytes, memory_used_bytes) =
-        meminfo_total_used(&read(Path::new("/proc/meminfo"))?)?;
+    let (memory_limit_bytes, memory_used_bytes, memory_cache_bytes) =
+        meminfo_total_used_cache(&read(Path::new("/proc/meminfo"))?)?;
     Some(HostCounters {
         scope: "host".into(),
         cpu_usage_usec: proc_stat_busy_usec(&read(Path::new("/proc/stat"))?)?,
         cpu_capacity_millicores: cpus * 1000,
         memory_used_bytes,
         memory_limit_bytes,
+        memory_cache_bytes,
     })
 }
 
 /// Memory of the cgroups that each workspace's pane processes and their descendants
-/// run in, leaving out the server's own cgroup: a plain shell shares it, an agent
-/// started in a scope of its own (such as `claude-*.scope`) doesn't.
+/// run in, such as an agent started in a scope of its own (`claude-*.scope`). A process
+/// in the server's own cgroup, such as a plain shell and what it runs, counts by its own
+/// resident memory instead, since that cgroup holds every workspace's shells.
+// Each cgroup counts without its inactive page cache, and each process without its
+// file pages, as the host's bar does.
 // ponytail: a cgroup nested in another one found here is counted twice; walk the
 // cgroup tree instead if workspaces ever nest scopes.
 pub(crate) fn workspace_loads(workspaces: &[(String, Vec<u32>)]) -> Vec<EndpointWorkspaceLoad> {
@@ -76,38 +93,63 @@ pub(crate) fn workspace_loads(workspaces: &[(String, Vec<u32>)]) -> Vec<Endpoint
         .filter_map(|(workspace_id, roots)| {
             let mut groups = HashSet::new();
             let mut visited = HashSet::new();
+            // fork: memory of the processes in the server's own cgroup, counted one by one.
+            let mut own_bytes = None::<u64>;
             let mut stack = roots.clone();
             while let Some(pid) = stack.pop() {
                 if !visited.insert(pid) {
                     continue;
                 }
-                if let Some(group) = proc_cgroup(pid).filter(|group| Some(group) != own.as_ref()) {
-                    groups.insert(group);
+                match proc_cgroup(pid) {
+                    Some(group) if Some(&group) != own.as_ref() => {
+                        groups.insert(group);
+                    }
+                    Some(_) => {
+                        let bytes = read(Path::new(&format!("/proc/{pid}/status")))
+                            .and_then(|status| status_resident_bytes(&status))
+                            .unwrap_or(0);
+                        own_bytes = Some(own_bytes.unwrap_or(0) + bytes);
+                    }
+                    None => {}
                 }
                 stack.extend(children.get(&pid).into_iter().flatten());
             }
-            if groups.is_empty() {
+            if groups.is_empty() && own_bytes.is_none() {
                 return None;
             }
             let root = Path::new(CGROUP_ROOT);
             let (memory_bytes, oom_kills) =
                 groups.iter().fold((0u64, 0u64), |(memory, kills), group| {
                     let dir = root.join(group.trim_start_matches('/'));
-                    let current = read(&dir.join("memory.current"))
-                        .and_then(|value| value.trim().parse().ok())
-                        .unwrap_or(0);
+                    let (used, _) = cgroup_memory(&dir).unwrap_or_default();
                     let killed = read(&dir.join("memory.events"))
-                        .and_then(|events| oom_kill_count(&events))
+                        .and_then(|events| keyed_value(&events, "oom_kill"))
                         .unwrap_or(0);
-                    (memory + current, kills + killed)
+                    (memory + used, kills + killed)
                 });
             Some(EndpointWorkspaceLoad {
                 workspace_id: workspace_id.clone(),
-                memory_bytes,
+                memory_bytes: memory_bytes + own_bytes.unwrap_or(0),
                 oom_kills,
             })
         })
         .collect()
+}
+
+/// fork: a process's own memory without file pages, `RssAnon + RssShmem` from
+/// `/proc/<pid>/status`, as a cgroup's `memory.current - inactive_file` leaves cache out.
+fn status_resident_bytes(status: &str) -> Option<u64> {
+    let kib = |name: &str| -> Option<u64> {
+        status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))?
+            .trim()
+            .trim_end_matches("kB")
+            .trim()
+            .parse()
+            .ok()
+    };
+    Some((kib("RssAnon:")? + kib("RssShmem:").unwrap_or(0)) * 1024)
 }
 
 /// The cgroup v2 path of a process, such as `/user.slice/.../claude-1-2.scope`.
@@ -147,23 +189,14 @@ fn stat_parent(stat: &str) -> Option<u32> {
         .ok()
 }
 
-fn oom_kill_count(memory_events: &str) -> Option<u64> {
-    memory_events
-        .lines()
-        .find_map(|line| line.strip_prefix("oom_kill "))?
-        .trim()
-        .parse()
-        .ok()
-}
-
 fn read(path: &Path) -> Option<String> {
     std::fs::read_to_string(path).ok()
 }
 
-fn cpu_stat_usage_usec(cpu_stat: &str) -> Option<u64> {
-    cpu_stat
-        .lines()
-        .find_map(|line| line.strip_prefix("usage_usec "))?
+/// The value of `key` in a cgroup file of `key value` lines, such as `memory.stat`.
+fn keyed_value(text: &str, key: &str) -> Option<u64> {
+    text.lines()
+        .find_map(|line| line.strip_prefix(key)?.strip_prefix(' '))?
         .trim()
         .parse()
         .ok()
@@ -177,8 +210,9 @@ fn cpu_max_millicores(cpu_max: &str) -> Option<u64> {
     (period > 0).then(|| quota * 1000 / period)
 }
 
-/// Returns `(MemTotal, MemTotal - MemAvailable)` in bytes.
-fn meminfo_total_used(meminfo: &str) -> Option<(u64, u64)> {
+/// Returns `(MemTotal, MemTotal - MemAvailable, MemAvailable - MemFree)` in bytes: the
+/// total, what is in use, and the cache the kernel can reclaim on top of it.
+fn meminfo_total_used_cache(meminfo: &str) -> Option<(u64, u64, u64)> {
     let field = |name: &str| -> Option<u64> {
         let kib: u64 = meminfo
             .lines()
@@ -191,7 +225,9 @@ fn meminfo_total_used(meminfo: &str) -> Option<(u64, u64)> {
         Some(kib * 1024)
     };
     let total = field("MemTotal:")?;
-    Some((total, total.saturating_sub(field("MemAvailable:")?)))
+    let available = field("MemAvailable:")?;
+    let cache = available.saturating_sub(field("MemFree:").unwrap_or(available));
+    Some((total, total.saturating_sub(available), cache))
 }
 
 /// Busy CPU time from the aggregate `cpu` line: everything but idle and iowait.
@@ -214,20 +250,26 @@ mod tests {
     #[test]
     fn parses_cgroup_files() {
         assert_eq!(
-            cpu_stat_usage_usec("usage_usec 123456\nuser_usec 1\n"),
+            keyed_value("usage_usec 123456\nuser_usec 1\n", "usage_usec"),
             Some(123456)
         );
+        let stat = "active_file 5\ninactive_file_x 9\ninactive_file 7\n";
+        assert_eq!(keyed_value(stat, "inactive_file"), Some(7));
+        assert_eq!(keyed_value(stat, "shmem"), None);
         assert_eq!(cpu_max_millicores("max 100000\n"), None);
         assert_eq!(cpu_max_millicores("200000 100000\n"), Some(2000));
     }
 
     #[test]
     fn parses_host_files() {
-        let meminfo = "MemTotal:       16000 kB\nMemFree: 1 kB\nMemAvailable:    6000 kB\n";
+        let meminfo = "MemTotal:       16000 kB\nMemFree: 1000 kB\nMemAvailable:    6000 kB\n";
         assert_eq!(
-            meminfo_total_used(meminfo),
-            Some((16000 * 1024, 10000 * 1024))
+            meminfo_total_used_cache(meminfo),
+            Some((16000 * 1024, 10000 * 1024, 5000 * 1024))
         );
+        // MemFree above MemAvailable (possible under watermarks) is no cache, not an underflow.
+        let meminfo = "MemTotal: 16000 kB\nMemFree: 7000 kB\nMemAvailable: 6000 kB\n";
+        assert_eq!(meminfo_total_used_cache(meminfo).map(|m| m.2), Some(0));
         let stat = "cpu  100 0 50 800 50 0 0 0 0 0\ncpu0 1 2 3 4\n";
         assert_eq!(proc_stat_busy_usec(stat), Some(1_500_000));
     }
@@ -236,16 +278,43 @@ mod tests {
     fn parses_process_and_event_files() {
         assert_eq!(stat_parent("42 (a (b) c) S 7 42 42 0"), Some(7));
         assert_eq!(
-            oom_kill_count("low 0\nhigh 0\nmax 3\noom 2\noom_kill 2\n"),
+            keyed_value("low 0\nhigh 0\nmax 3\noom 2\noom_kill 2\n", "oom_kill"),
             Some(2)
         );
     }
 
     #[test]
-    fn workspaces_without_cgroups_of_their_own_report_nothing() {
-        // This process runs in the test's own cgroup, which is skipped.
+    fn cgroup_memory_leaves_out_inactive_page_cache() {
+        let dir = std::env::temp_dir().join(format!("herdr-cgroup-memory-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("memory.current"), "1000\n").unwrap();
+        assert_eq!(
+            cgroup_memory(&dir),
+            Some((1000, 0)),
+            "no memory.stat, no cache"
+        );
+        std::fs::write(dir.join("memory.stat"), "anon 600\ninactive_file 300\n").unwrap();
+        assert_eq!(cgroup_memory(&dir), Some((700, 300)));
+        std::fs::write(dir.join("memory.stat"), "inactive_file 5000\n").unwrap();
+        assert_eq!(cgroup_memory(&dir), Some((0, 1000)), "saturates");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn processes_in_the_servers_cgroup_count_by_their_own_memory() {
+        // This process runs in the server's (the test's) own cgroup, so it counts by itself.
         let loads = workspace_loads(&[("w1".into(), vec![std::process::id()])]);
-        assert!(loads.is_empty(), "{loads:?}");
+        assert_eq!(loads.len(), 1, "{loads:?}");
+        assert!(loads[0].memory_bytes > 0, "{loads:?}");
+        assert!(workspace_loads(&[("w2".into(), vec![u32::MAX])]).is_empty());
+    }
+
+    #[test]
+    fn parses_resident_memory_without_file_pages() {
+        let status = "Name:\tphp\nVmRSS:\t   900 kB\nRssAnon:\t   600 kB\nRssFile:\t   250 kB\nRssShmem:\t    50 kB\n";
+        assert_eq!(status_resident_bytes(status), Some(650 * 1024));
+        assert_eq!(status_resident_bytes("RssAnon:\t 3 kB\n"), Some(3 * 1024));
+        assert_eq!(status_resident_bytes("Name:\tkthreadd\n"), None);
     }
 
     #[test]

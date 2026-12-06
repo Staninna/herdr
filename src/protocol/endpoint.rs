@@ -41,8 +41,12 @@ pub struct EndpointHostStats {
     pub scope: String,
     /// CPU used over the last interval, in tenths of a percent of the scope's capacity.
     pub cpu_permille: u32,
+    /// Memory in use, without the page cache the kernel can drop (`inactive_file`).
     pub memory_used_bytes: u64,
     pub memory_limit_bytes: u64,
+    /// fork: page cache on top of `memory_used_bytes`; 0 from older servers.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub memory_cache_bytes: u64,
     /// Memory of each workspace whose panes run processes in cgroups of their own.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub workspaces: Vec<EndpointWorkspaceLoad>,
@@ -56,6 +60,10 @@ pub struct EndpointWorkspaceLoad {
     /// OOM kills inside those cgroups since they started.
     #[serde(default)]
     pub oom_kills: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 pub fn host_stats_message(stats: &EndpointHostStats) -> serde_json::Result<ServerMessage> {
@@ -449,5 +457,21 @@ mod tests {
         value["future_service"] = serde_json::json!("v2");
         let decoded: EndpointServerWelcome = serde_json::from_value(value).unwrap();
         assert_eq!(decoded, welcome);
+    }
+
+    #[test]
+    fn host_stats_cache_is_optional_both_ways() {
+        // fork: an older server sends no cache, and no cache is left out of the JSON.
+        let old =
+            r#"{"scope":"host","cpu_permille":1,"memory_used_bytes":2,"memory_limit_bytes":3}"#;
+        let stats: EndpointHostStats = serde_json::from_str(old).unwrap();
+        assert_eq!(stats.memory_cache_bytes, 0);
+        assert!(!serde_json::to_string(&stats).unwrap().contains("cache"));
+        let with_cache = EndpointHostStats {
+            memory_cache_bytes: 4,
+            ..stats
+        };
+        let json = serde_json::to_string(&with_cache).unwrap();
+        assert!(json.contains(r#""memory_cache_bytes":4"#), "{json}");
     }
 }
