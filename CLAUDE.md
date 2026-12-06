@@ -66,6 +66,12 @@ short on memory. Release binaries come from CI, not from local builds.
   on the user, set over the API.
   `$ask`, `$blocked`, `$busy`, `$wait` and `$done` are a coordinator's counts, such as `2 a` and
   `5 b`, each in its own colour, set as workspace tokens over the API.
+- **Workers fold-out.** A workspace with two or more agents has a `▸` left of its group
+  toggle; open, it lists them under it in tab order, one line each: the agent's state icon
+  and colour, its tab's name, then its pane's `worker` token (such as `busy · <task>`, set
+  with `herdr pane report-metadata`), else its state. A line wraps rather than being cut,
+  and a click on it focuses that pane. Open fold-outs are saved with the folded groups, as
+  `workers:<workspace_id>`.
 - **Workspace links.** `link_<label>` workspace tokens (`herdr workspace report-metadata
   --token link_site=https://...`) may be 512 characters, are saved with the session and
   show as `Open <label>` in the workspace's right-click menu, which opens them on the

@@ -2092,10 +2092,32 @@ impl ClientShellState {
                     let (rect, key) = hit.group_toggle.as_ref()?;
                     super::contains(*rect, point).then(|| (hit.endpoint_id.clone(), key.clone()))
                 });
+                // fork: a workers fold-out's toggle, then one of its worker lines.
+                let group_toggle = group_toggle.or_else(|| {
+                    self.hits
+                        .worker_toggles
+                        .iter()
+                        .find(|(rect, _, _)| super::contains(*rect, point))
+                        .map(|(_, endpoint_id, key)| (endpoint_id.clone(), key.clone()))
+                });
                 if let Some((endpoint_id, key)) = group_toggle {
                     self.toggle_collapsed_group(&endpoint_id, key);
                     outcome.repaint = true;
                     self.persist_chrome_preferences(outcome);
+                    return;
+                }
+                if let Some((endpoint_id, pane_id)) = self
+                    .hits
+                    .workers
+                    .iter()
+                    .find(|(rect, _, _)| super::contains(*rect, point))
+                    .map(|(_, endpoint_id, pane_id)| (endpoint_id.clone(), pane_id.clone()))
+                {
+                    self.focus_or_activate(
+                        endpoint_id,
+                        super::ClientEndpointFocusTarget::Pane(pane_id),
+                        outcome,
+                    );
                     return;
                 }
                 let workspace_press = self

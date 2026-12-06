@@ -347,6 +347,8 @@ pub(super) fn render_expanded(
                                 entry.indented,
                                 &config.spaces,
                                 workspace_load(endpoint, &workspace.workspace_id),
+                                collapsed_groups,
+                                palette,
                             );
                             // The rows draw two columns in, as `nested` below.
                             Some(super::sidebar::workspace_height(
@@ -493,6 +495,8 @@ pub(super) fn render_expanded(
                     entry.indented,
                     &config.spaces,
                     workspace_load(endpoint, &workspace.workspace_id),
+                    collapsed_groups,
+                    palette,
                 );
                 let height = row_heights[row_index].min(body.height);
                 if y.saturating_add(height) > body.bottom() {
@@ -509,6 +513,20 @@ pub(super) fn render_expanded(
                 let selected = state.selected_workspace_id.is_some_and(|target| {
                     target.matches(&endpoint.endpoint_id, &workspace.workspace_id)
                 });
+                for (worker, pane_id) in super::sidebar::worker_hits(
+                    snapshot,
+                    &workspace.workspace_id,
+                    collapsed_groups,
+                    &tokens,
+                    entry,
+                    nested,
+                    status,
+                    config.status_indicators,
+                    palette,
+                ) {
+                    hits.workers
+                        .push((worker, endpoint.endpoint_id.clone(), pane_id));
+                }
                 super::sidebar::render_workspace_rows(
                     buffer,
                     nested,
@@ -538,6 +556,17 @@ pub(super) fn render_expanded(
                     collapsed_groups,
                     palette,
                 );
+                if let Some((toggle, key)) = super::sidebar::render_workers_toggle(
+                    buffer,
+                    rect,
+                    snapshot,
+                    &workspace.workspace_id,
+                    collapsed_groups,
+                    palette,
+                ) {
+                    hits.worker_toggles
+                        .push((toggle, endpoint.endpoint_id.clone(), key));
+                }
                 hits.workspaces.push(WorkspaceHit {
                     rect,
                     endpoint_id: endpoint.endpoint_id.clone(),
