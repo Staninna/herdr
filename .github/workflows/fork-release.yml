@@ -38,8 +38,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          # fork: the highest n so far, not a count: a deleted release would hand out a taken tag.
           n=$(gh release list --repo "$GITHUB_REPOSITORY" --limit 200 --json tagName \
-                --jq "[.[] | select(.tagName | startswith(\"fork-v$version.\"))] | length")
+                --jq "[.[] | select(.tagName | startswith(\"fork-v$version.\")) | .tagName | ltrimstr(\"fork-v$version.\") | tonumber] | max // 0")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "n=$((n + 1))" >> "$GITHUB_OUTPUT"
 
