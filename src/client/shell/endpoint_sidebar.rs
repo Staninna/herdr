@@ -498,8 +498,10 @@ pub(super) fn render_expanded(
                     collapsed_groups,
                     palette,
                 );
-                let height = row_heights[row_index].min(body.height);
-                if y.saturating_add(height) > body.bottom() {
+                // fork: a workspace taller than the room left is drawn cut off, not dropped
+                // with all after it; scrolling shows the rest.
+                let height = row_heights[row_index].min(body.bottom().saturating_sub(y));
+                if height == 0 {
                     break;
                 }
                 let rect = Rect::new(body.x, y, content_width, height);

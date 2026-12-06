@@ -20,8 +20,14 @@ pub(crate) enum ResolvedTokenKind {
     Agent(String),
     TerminalTitle(String),
     Branch(String),
-    GitStatus { ahead: usize, behind: usize },
+    GitStatus {
+        ahead: usize,
+        behind: usize,
+    },
     Custom(String),
+    /// fork: a one-glyph icon in its own colour, such as a worker's state dot; a space, not
+    /// ` · `, follows it.
+    Icon(String),
 }
 
 impl ResolvedTokenKind {
@@ -35,7 +41,8 @@ impl ResolvedTokenKind {
             | Self::Agent(value)
             | Self::TerminalTitle(value)
             | Self::Branch(value)
-            | Self::Custom(value) => Some(value),
+            | Self::Custom(value)
+            | Self::Icon(value) => Some(value),
             Self::StateIcon | Self::GitStatus { .. } => None,
         }
     }
@@ -178,8 +185,10 @@ pub(crate) fn space_rows(
 }
 
 pub(crate) fn separator(previous: &ResolvedToken, current: &ResolvedToken) -> &'static str {
-    if matches!(previous.kind, ResolvedTokenKind::StateIcon)
-        || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
+    if matches!(
+        previous.kind,
+        ResolvedTokenKind::StateIcon | ResolvedTokenKind::Icon(_)
+    ) || matches!(current.kind, ResolvedTokenKind::GitStatus { .. })
     {
         " "
     } else {

@@ -338,8 +338,10 @@ pub(crate) fn render_sidebar(
             state.collapsed_groups,
             palette,
         );
-        let row_height = row_heights[entry_position].min(body.height);
-        if y.saturating_add(row_height) > body.bottom() {
+        // fork: a workspace taller than the room left is drawn cut off, not dropped with all
+        // after it; scrolling shows the rest.
+        let row_height = row_heights[entry_position].min(body.bottom().saturating_sub(y));
+        if row_height == 0 {
             break;
         }
         let rect = Rect::new(body.x, y, content_width, row_height);
@@ -887,9 +889,10 @@ fn workspace_workers<'a>(
     agents
 }
 
-/// fork: one worker's line, `● <tab> · <worker>`: its state's icon and colour, its tab's
-/// name, then its pane's `worker` token (such as a coordinator's `busy · <task>`), else
-/// its state.
+/// fork: one worker's line, `● <tab> · <state>`, cut to one line: its tab's name, then the
+/// state of its pane's `worker` token (`busy · <task>`, set by a coordinator, whose task the
+/// tab's name already holds), else its agent's. Only the dot takes the state's colour: the
+/// board's (`blocked`, `busy`, `wait`, `done`, as the counts above), else the agent's.
 fn worker_row(
     snapshot: &ClientShellSnapshot,
     agent: &crate::protocol::ClientShellAgent,
@@ -904,24 +907,41 @@ fn worker_row(
         .or(agent.name.as_deref())
         .or(agent.display_agent.as_deref())
         .unwrap_or("agent");
-    let detail = agent
+    let board = agent
         .tokens
         .iter()
         .find(|(key, _)| key == "worker")
-        .map_or(status_text(agent.agent_status), |(_, value)| value.as_str());
-    let fg =
-        crate::config::SidebarTokenColor::from_ratatui(status_color(agent.agent_status, palette));
-    let token = |text: String, dim| ResolvedToken {
-        kind: ResolvedTokenKind::Custom(text),
-        style: crate::config::SidebarTokenStyle {
-            fg,
-            bold: None,
-            dim: Some(dim),
-        },
+        .map(|(_, value)| value.split(" · ").next().unwrap_or(value));
+    let colour = match board {
+        Some("blocked") => palette.red,
+        Some("busy") => palette.blue,
+        Some("wait") => palette.yellow,
+        Some("done") => palette.green,
+        _ => status_color(agent.agent_status, palette),
+    };
+    let style = |fg, dim| crate::config::SidebarTokenStyle {
+        fg,
+        bold: None,
+        dim: Some(dim),
     };
     vec![
-        token(format!("{} {name}", status_dot(agent.agent_status)), false),
-        token(detail.to_owned(), true),
+        ResolvedToken {
+            kind: ResolvedTokenKind::Icon(status_dot(agent.agent_status).into()),
+            style: style(
+                crate::config::SidebarTokenColor::from_ratatui(colour),
+                false,
+            ),
+        },
+        ResolvedToken {
+            kind: ResolvedTokenKind::Custom(name.to_owned()),
+            style: style(None, false),
+        },
+        ResolvedToken {
+            kind: ResolvedTokenKind::Custom(
+                board.unwrap_or(status_text(agent.agent_status)).to_owned(),
+            ),
+            style: style(None, true),
+        },
     ]
 }
 
@@ -1062,6 +1082,14 @@ fn workspace_row_lines(
     rows.iter()
         .enumerate()
         .map(|(row_index, row)| {
+            // fork: a worker's line is cut with `…`, not wrapped, so a long fold-out stays short.
+            let worker = matches!(
+                row.first(),
+                Some(crate::ui::ResolvedToken {
+                    kind: crate::ui::ResolvedTokenKind::Icon(_),
+                    ..
+                })
+            );
             crate::ui::wrapped_token_lines(
                 row,
                 (
@@ -1074,7 +1102,7 @@ fn workspace_row_lines(
                 Style::default().fg(palette.overlay1),
                 palette,
                 text_width(row_index),
-                text_width(1),
+                if worker { 0 } else { text_width(1) },
             )
         })
         .collect()

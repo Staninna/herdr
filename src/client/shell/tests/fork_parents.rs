@@ -312,10 +312,10 @@ fn a_workspace_folds_its_workers_out_and_a_worker_line_goes_to_its_pane() {
         .iter()
         .position(|line| line == "○ master · idle")
         .unwrap_or_else(|| panic!("{}", sidebar.join("\n")));
-    // A worker's line wraps rather than being cut.
+    // One line a worker: its tab, then the board's state, without the task its tab holds.
     assert_eq!(
-        sidebar[master + 1..master + 3],
-        ["● fixer · busy ·", "fix the tests"],
+        sidebar[master + 1],
+        "● fixer · busy",
         "{}",
         sidebar.join("\n")
     );
@@ -345,4 +345,62 @@ fn a_workspace_folds_its_workers_out_and_a_worker_line_goes_to_its_pane() {
         "{:?}",
         outcome.actions
     );
+}
+
+#[test]
+fn a_fold_out_taller_than_the_list_is_cut_off_not_dropped() {
+    let (mut state, remote) = state_with_remote();
+    let mut projected = snapshot();
+    projected.boot_id = "remote-boot".into();
+    projected.workspaces[0].label = "big-space".into();
+    let tab = projected.tabs[0].clone();
+    projected.tabs = (1..=30)
+        .map(|number| ClientShellTab {
+            tab_id: format!("tab_{number}"),
+            number,
+            label: format!("T{number} a long task title that wraps"),
+            ..tab.clone()
+        })
+        .collect();
+    projected.agents = (1..=30)
+        .map(|number| ClientShellAgent {
+            pane_id: format!("pane_{number}"),
+            workspace_id: "ws_1".into(),
+            tab_id: format!("tab_{number}"),
+            name: None,
+            display_agent: Some("claude".into()),
+            agent: Some("claude".into()),
+            title: None,
+            terminal_title: None,
+            terminal_title_stripped: None,
+            agent_status: AgentStatus::Working,
+            state_change_seq: 0,
+            state_labels: Vec::new(),
+            tokens: vec![(
+                "worker".into(),
+                "busy · a long task title that wraps".into(),
+            )],
+            focused: false,
+        })
+        .collect();
+    state.set_endpoint_snapshot(&remote, Box::new(projected));
+    rendered_text(&mut state);
+    let toggle = state.hits.worker_toggles.last().expect("toggle").0;
+    state.handle_raw_events(vec![RawInputEvent::Mouse(MouseEvent {
+        kind: MouseEventKind::Down(MouseButton::Left),
+        column: toggle.x,
+        row: toggle.y,
+        modifiers: KeyModifiers::empty(),
+    })]);
+    let text = rendered_text(&mut state);
+    assert!(text.contains("big-space"), "{text}");
+    let workers = text.lines().filter(|line| line.contains("● T")).count();
+    assert!(workers > 3, "{text}");
+    // Cut with `…`, the state kept, one line each.
+    let first = text
+        .lines()
+        .find(|line| line.contains("● T1 "))
+        .expect("T1");
+    let first = first.split('│').next().unwrap_or("");
+    assert!(first.contains("…") && first.contains("busy"), "{first}");
 }
