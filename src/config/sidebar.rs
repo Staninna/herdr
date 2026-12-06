@@ -474,13 +474,13 @@ impl Default for SpacesSidebarConfig {
 
 /// fork: upstream's two rows with a row between them for what waits on the user (`$need`,
 /// set over the API), a coordinator's counts each in its own colour (`$ask` for its open
-/// questions, dimmed at `0 a`, then its workers `$blocked`, `$busy`, `$wait` and `$done`), a CI mark (`$ci`, set over the API, such as by a CI watcher), and a
+/// questions, then its workers `$blocked`, `$busy`, `$wait` and `$done`), a CI mark (`$ci`, set over the API, such as by a CI watcher), and a
 /// remote workspace's OOM kills, CPU and memory (`$oom`, `$cpu`, `$mem`). A token that has no value is
 /// left out, and a row without tokens with it, so a plain workspace looks as upstream draws it.
 const FORK_SPACE_ROWS: &str = r##"rows = [
   ["state_icon", "workspace"],
   [{ token = "$need", fg = "#fab387", bold = true },
-   { token = "$ask", fg = "#fab387", bold = true, rules = [{ equals = "0 a", fg = "#7f849c", bold = false }] },
+   { token = "$ask", fg = "#fab387", bold = true },
    { token = "$blocked", fg = "#f38ba8", bold = true },
    { token = "$busy", fg = "#89b4fa" },
    { token = "$wait", fg = "#f9e2af" },
@@ -556,13 +556,8 @@ mod tests {
     }
 
     #[test]
-    fn fork_rows_dim_no_open_questions_and_colour_the_rest() {
+    fn fork_rows_colour_the_worker_states_apart() {
         let config = SidebarConfig::default();
-        let ask = &config.spaces.rows[1][1];
-        let none = ask.style_for_value("0 a").expect("shown");
-        let some = ask.style_for_value("2 a").expect("shown");
-        assert_ne!(none.fg, some.fg);
-        assert_eq!((none.bold, some.bold), (Some(false), Some(true)));
         let colours = config.spaces.rows[1][2..6]
             .iter()
             .map(|token| format!("{:?}", token.parts().1.fg))
