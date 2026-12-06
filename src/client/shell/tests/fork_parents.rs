@@ -187,6 +187,8 @@ fn remote_ram_shows_cache_apart_and_long_workspaces_wrap() {
         workspace_id: "ws_1".into(),
         memory_bytes: 3 << 30,
         oom_kills: 0,
+        cpu_permille: 375,
+        cpu_usage_usec: 0,
     }];
     assert!(state.set_endpoint_host_stats(&remote, stats));
     let text = rendered_text(&mut state);
@@ -207,11 +209,17 @@ fn remote_ram_shows_cache_apart_and_long_workspaces_wrap() {
         .unwrap_or_else(|| panic!("{}", sidebar.join("\n")));
     // Wrapped lines sit under the name, the stats get their own line, the branch its own.
     assert_eq!(
-        sidebar[start + 1..start + 5]
+        sidebar[start + 1..start + 6]
             .iter()
             .map(|line| line.trim_start())
             .collect::<Vec<_>>(),
-        ["remote workspace", "name", "ci 3/7 4m · 3.0G", "main"],
+        [
+            "remote workspace",
+            "name",
+            "ci 3/7 4m · 37%",
+            "3.0G",
+            "main"
+        ],
         "{}",
         sidebar.join("\n")
     );
@@ -224,7 +232,7 @@ fn remote_ram_shows_cache_apart_and_long_workspaces_wrap() {
         .iter()
         .find(|hit| hit.endpoint_id == remote)
         .expect("remote workspace hit");
-    assert_eq!((usize::from(hit.rect.y), hit.rect.height), (start, 5));
+    assert_eq!((usize::from(hit.rect.y), hit.rect.height), (start, 6));
 }
 
 #[test]

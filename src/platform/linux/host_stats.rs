@@ -93,8 +93,10 @@ pub(crate) fn workspace_loads(workspaces: &[(String, Vec<u32>)]) -> Vec<Endpoint
         .filter_map(|(workspace_id, roots)| {
             let mut groups = HashSet::new();
             let mut visited = HashSet::new();
-            // fork: memory of the processes in the server's own cgroup, counted one by one.
+            // fork: memory and CPU time of the processes in the server's own cgroup, counted
+            // one by one.
             let mut own_bytes = None::<u64>;
+            let mut own_cpu_usec = 0u64;
             let mut stack = roots.clone();
             while let Some(pid) = stack.pop() {
                 if !visited.insert(pid) {
@@ -109,6 +111,9 @@ pub(crate) fn workspace_loads(workspaces: &[(String, Vec<u32>)]) -> Vec<Endpoint
                             .and_then(|status| status_resident_bytes(&status))
                             .unwrap_or(0);
                         own_bytes = Some(own_bytes.unwrap_or(0) + bytes);
+                        own_cpu_usec += read(Path::new(&format!("/proc/{pid}/stat")))
+                            .and_then(|stat| stat_cpu_usec(&stat))
+                            .unwrap_or(0);
                     }
                     None => {}
                 }
@@ -118,19 +123,26 @@ pub(crate) fn workspace_loads(workspaces: &[(String, Vec<u32>)]) -> Vec<Endpoint
                 return None;
             }
             let root = Path::new(CGROUP_ROOT);
-            let (memory_bytes, oom_kills) =
-                groups.iter().fold((0u64, 0u64), |(memory, kills), group| {
-                    let dir = root.join(group.trim_start_matches('/'));
-                    let (used, _) = cgroup_memory(&dir).unwrap_or_default();
-                    let killed = read(&dir.join("memory.events"))
-                        .and_then(|events| keyed_value(&events, "oom_kill"))
-                        .unwrap_or(0);
-                    (memory + used, kills + killed)
-                });
+            let (memory_bytes, oom_kills, cpu_usec) =
+                groups
+                    .iter()
+                    .fold((0u64, 0u64, 0u64), |(memory, kills, cpu), group| {
+                        let dir = root.join(group.trim_start_matches('/'));
+                        let (used, _) = cgroup_memory(&dir).unwrap_or_default();
+                        let killed = read(&dir.join("memory.events"))
+                            .and_then(|events| keyed_value(&events, "oom_kill"))
+                            .unwrap_or(0);
+                        let usage = read(&dir.join("cpu.stat"))
+                            .and_then(|stat| keyed_value(&stat, "usage_usec"))
+                            .unwrap_or(0);
+                        (memory + used, kills + killed, cpu + usage)
+                    });
             Some(EndpointWorkspaceLoad {
                 workspace_id: workspace_id.clone(),
                 memory_bytes: memory_bytes + own_bytes.unwrap_or(0),
                 oom_kills,
+                cpu_permille: 0,
+                cpu_usage_usec: cpu_usec + own_cpu_usec,
             })
         })
         .collect()
@@ -178,6 +190,15 @@ fn children_by_parent() -> HashMap<u32, Vec<u32>> {
         }
     }
     children
+}
+
+/// fork: a process's CPU time in `/proc/<pid>/stat`, its `utime + stime` (the 12th and
+/// 13th fields after the `(comm)`), in microseconds.
+fn stat_cpu_usec(stat: &str) -> Option<u64> {
+    let mut fields = stat[stat.rfind(')')? + 1..].split_whitespace().skip(11);
+    let utime: u64 = fields.next()?.parse().ok()?;
+    let stime: u64 = fields.next()?.parse().ok()?;
+    Some((utime + stime) * (1_000_000 / USER_HZ))
 }
 
 /// The parent pid in `/proc/<pid>/stat`: the second field after the `(comm)`.
@@ -277,6 +298,11 @@ mod tests {
     #[test]
     fn parses_process_and_event_files() {
         assert_eq!(stat_parent("42 (a (b) c) S 7 42 42 0"), Some(7));
+        // utime 250 and stime 50 ticks of 10 ms are 3 seconds.
+        assert_eq!(
+            stat_cpu_usec("42 (a) b) S 7 42 42 0 -1 4194560 1 0 0 0 250 50 0 0 20 0 1"),
+            Some(3_000_000)
+        );
         assert_eq!(
             keyed_value("low 0\nhigh 0\nmax 3\noom 2\noom_kill 2\n", "oom_kill"),
             Some(2)

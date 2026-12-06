@@ -5,7 +5,7 @@
 
 use std::time::Instant;
 
-use crate::protocol::endpoint::EndpointHostStats;
+use crate::protocol::endpoint::{EndpointHostStats, EndpointWorkspaceLoad};
 
 /// Cumulative counters read from the platform; see `platform::host_counters`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,6 +26,9 @@ pub(crate) struct HostCounters {
 #[derive(Debug, Default)]
 pub(crate) struct HostStatsSampler {
     previous: Option<(Instant, u64)>,
+    /// fork: microseconds between the last two samples, and each workspace's CPU time then.
+    elapsed_usec: u64,
+    workspaces: std::collections::HashMap<String, u64>,
 }
 
 impl HostStatsSampler {
@@ -38,6 +41,7 @@ impl HostStatsSampler {
         let (then, usage) = self.previous.replace((now, counters.cpu_usage_usec))?;
         let elapsed_usec =
             u64::try_from(now.saturating_duration_since(then).as_micros()).unwrap_or(u64::MAX);
+        self.elapsed_usec = elapsed_usec;
         let capacity_usec = elapsed_usec.saturating_mul(counters.cpu_capacity_millicores) / 1000;
         if capacity_usec == 0 {
             return None;
@@ -52,6 +56,27 @@ impl HostStatsSampler {
             memory_cache_bytes: counters.memory_cache_bytes,
             workspaces: Vec::new(),
         })
+    }
+
+    /// fork: each workspace's CPU over the interval `sample` just measured, from its CPU
+    /// time now and at the sample before. A workspace seen for the first time shows none.
+    // ponytail: a process that exits takes its time with it, so its workspace reads 0
+    // for that one interval; keep exited processes' time if that ever matters.
+    pub(crate) fn workspace_cpu(
+        &mut self,
+        mut loads: Vec<EndpointWorkspaceLoad>,
+    ) -> Vec<EndpointWorkspaceLoad> {
+        let previous = std::mem::take(&mut self.workspaces);
+        for load in &mut loads {
+            self.workspaces
+                .insert(load.workspace_id.clone(), load.cpu_usage_usec);
+            if let (Some(then), true) = (previous.get(&load.workspace_id), self.elapsed_usec > 0) {
+                let used = load.cpu_usage_usec.saturating_sub(*then);
+                load.cpu_permille = u32::try_from(used.saturating_mul(1000) / self.elapsed_usec)
+                    .unwrap_or(u32::MAX);
+            }
+        }
+        loads
     }
 }
 
@@ -91,6 +116,25 @@ mod tests {
             ),
             (3, 4, 1)
         );
+    }
+
+    #[test]
+    fn workspace_cpu_is_its_time_used_between_samples_in_one_cpu() {
+        let load = |id: &str, usec| EndpointWorkspaceLoad {
+            workspace_id: id.into(),
+            memory_bytes: 0,
+            oom_kills: 0,
+            cpu_permille: 0,
+            cpu_usage_usec: usec,
+        };
+        let mut sampler = HostStatsSampler::default();
+        let start = Instant::now();
+        sampler.sample(start, counters(0));
+        assert!(sampler.workspace_cpu(vec![load("w1", 1_000_000)])[0].cpu_permille == 0);
+        sampler.sample(start + Duration::from_secs(2), counters(0));
+        let loads = sampler.workspace_cpu(vec![load("w1", 4_000_000), load("w2", 9)]);
+        // 3 CPU-seconds in 2 seconds is one and a half CPUs; a new workspace has no rate yet.
+        assert_eq!((loads[0].cpu_permille, loads[1].cpu_permille), (1500, 0));
     }
 
     #[test]

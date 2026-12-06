@@ -54,9 +54,10 @@ short on memory. Release binaries come from CI, not from local builds.
 - **Workspace memory.** The same message lists, per workspace, the memory and OOM kills
   of the cgroups its pane processes run in (without their `inactive_file` cache), such as
   an agent started in a `claude-*.scope` of its own; a process in the server's own cgroup,
-  such as a plain shell, counts by its own `RssAnon + RssShmem`. The sidebar shows them as
-  the `$mem` and `$oom` tokens of a remote workspace.
-- **Default space rows.** `state_icon workspace`, then `$need $ask $blocked $busy $wait $done $ci $oom $mem` on a row of their
+  such as a plain shell, counts by its own `RssAnon + RssShmem`. Its CPU is the same cgroups'
+  `usage_usec`, or such a process's `utime + stime`, between two samples, in percent of one CPU.
+  The sidebar shows them as the `$mem`, `$oom` and `$cpu` (from 1%) tokens of a remote workspace.
+- **Default space rows.** `state_icon workspace`, then `$need $ask $blocked $busy $wait $done $ci $oom $cpu $mem` on a row of their
   own (left out when all are empty), then upstream's `branch git_status`. A space row too wide
   for the sidebar wraps onto more lines under the workspace's text instead of being cut with
   `…`. `$ci` is the workspace's own `ci` token, else one of its agents' (a CI watcher

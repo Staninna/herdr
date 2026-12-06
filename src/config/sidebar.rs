@@ -475,7 +475,7 @@ impl Default for SpacesSidebarConfig {
 /// fork: upstream's two rows with a row between them for what waits on the user (`$need`,
 /// set over the API), a coordinator's counts each in its own colour (`$ask` for its open
 /// questions, dimmed at `0 a`, then its workers `$blocked`, `$busy`, `$wait` and `$done`), a CI mark (`$ci`, set over the API, such as by a CI watcher), and a
-/// remote workspace's OOM kills and memory (`$oom`, `$mem`). A token that has no value is
+/// remote workspace's OOM kills, CPU and memory (`$oom`, `$cpu`, `$mem`). A token that has no value is
 /// left out, and a row without tokens with it, so a plain workspace looks as upstream draws it.
 const FORK_SPACE_ROWS: &str = r##"rows = [
   ["state_icon", "workspace"],
@@ -487,6 +487,7 @@ const FORK_SPACE_ROWS: &str = r##"rows = [
    { token = "$done", fg = "#a6e3a1" },
    { token = "$ci", fg = "#f9e2af", rules = [{ contains = "✗", fg = "#f38ba8" }, { contains = "✓", fg = "#a6e3a1" }] },
    { token = "$oom", fg = "#f38ba8", bold = true },
+   { token = "$cpu", dim = true },
    { token = "$mem", dim = true }],
   ["branch", "git_status"],
 ]"##;
@@ -544,7 +545,7 @@ mod tests {
         };
         assert_eq!(
             config.spaces.rows[1].iter().map(custom).collect::<Vec<_>>(),
-            ["need", "ask", "blocked", "busy", "wait", "done", "ci", "oom", "mem"]
+            ["need", "ask", "blocked", "busy", "wait", "done", "ci", "oom", "cpu", "mem"]
         );
         assert_eq!(
             config.spaces.rows[2],
