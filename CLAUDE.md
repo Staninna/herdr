@@ -56,13 +56,15 @@ short on memory. Release binaries come from CI, not from local builds.
   an agent started in a `claude-*.scope` of its own; a process in the server's own cgroup,
   such as a plain shell, counts by its own `RssAnon + RssShmem`. The sidebar shows them as
   the `$mem` and `$oom` tokens of a remote workspace.
-- **Default space rows.** `state_icon workspace`, then `$need $ci $oom $mem` on a row of their
+- **Default space rows.** `state_icon workspace`, then `$need $ask $blocked $busy $wait $done $ci $oom $mem` on a row of their
   own (left out when all are empty), then upstream's `branch git_status`. A space row too wide
   for the sidebar wraps onto more lines under the workspace's text instead of being cut with
   `…`. `$ci` is the workspace's own `ci` token, else one of its agents' (a CI watcher
   can set `ci <eta>` on its pane while a pipeline runs); `✓` and `✗` colour it.
   `$need` is the workspace's own `need` token, such as `ask×2` for questions that wait
   on the user, set over the API.
+  `$ask`, `$blocked`, `$busy`, `$wait` and `$done` are a coordinator's counts, such as `0 a` and
+  `5 b`, each in its own colour (`0 a` dimmed), set as workspace tokens over the API.
 - **Workspace links.** `link_<label>` workspace tokens (`herdr workspace report-metadata
   --token link_site=https://...`) may be 512 characters, are saved with the session and
   show as `Open <label>` in the workspace's right-click menu, which opens them on the
