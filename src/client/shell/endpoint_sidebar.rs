@@ -320,41 +320,49 @@ pub(super) fn render_expanded(
         body_height.saturating_sub(stats_height),
     );
     hits.workspace_body = body;
-    let row_heights = rows
-        .iter()
-        .map(|row| match row {
-            Row::Endpoint(_) => 1,
-            Row::Workspace { endpoint, entry } => {
-                let endpoint = &state.endpoints[*endpoint];
-                let collapsed_groups = collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
-                    .unwrap_or(&empty_collapsed_groups);
-                endpoint
-                    .snapshot
-                    .as_deref()
-                    .and_then(|snapshot| {
-                        let workspace = snapshot.workspaces.get(entry.index)?;
-                        Some(
-                            super::sidebar::workspace_rows(
+    // fork: a workspace's height depends on the width its rows wrap in.
+    let row_heights_at = |width: u16| {
+        rows.iter()
+            .map(|row| match row {
+                Row::Endpoint(_) => 1,
+                Row::Workspace { endpoint, entry } => {
+                    let endpoint = &state.endpoints[*endpoint];
+                    let collapsed_groups =
+                        collapsed_groups_for_endpoint(state, &endpoint.endpoint_id)
+                            .unwrap_or(&empty_collapsed_groups);
+                    endpoint
+                        .snapshot
+                        .as_deref()
+                        .and_then(|snapshot| {
+                            let workspace = snapshot.workspaces.get(entry.index)?;
+                            let status = super::sidebar::displayed_workspace_status(
                                 snapshot,
                                 workspace,
-                                super::sidebar::displayed_workspace_status(
-                                    snapshot,
-                                    workspace,
-                                    collapsed_groups,
-                                ),
+                                collapsed_groups,
+                            );
+                            let rows = super::sidebar::workspace_rows(
+                                snapshot,
+                                workspace,
+                                status,
                                 entry.indented,
                                 &config.spaces,
                                 workspace_load(endpoint, &workspace.workspace_id),
-                            )
-                            .len()
-                            .max(1)
-                            .min(u16::MAX as usize) as u16,
-                        )
-                    })
-                    .unwrap_or(1)
-            }
-        })
-        .collect::<Vec<_>>();
+                            );
+                            // The rows draw two columns in, as `nested` below.
+                            Some(super::sidebar::workspace_height(
+                                &rows,
+                                entry,
+                                width.saturating_sub(2),
+                                status,
+                                config.status_indicators,
+                                palette,
+                            ))
+                        })
+                        .unwrap_or(1)
+                }
+            })
+            .collect::<Vec<_>>()
+    };
     let gaps = rows
         .iter()
         .enumerate()
@@ -369,6 +377,16 @@ pub(super) fn render_expanded(
             _ => 0,
         })
         .collect::<Vec<_>>();
+    let mut row_heights = row_heights_at(body.width);
+    // fork: a scrollbar narrows the list, so rows may wrap onto more lines; they only get
+    // taller, so the scrollbar stays.
+    if body.width > 1
+        && super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, 0)
+            .max_offset_from_bottom
+            > 0
+    {
+        row_heights = row_heights_at(body.width - 1);
+    }
     let reveal_navigation = !body.is_empty() && std::mem::take(state.reveal_navigation_workspace);
     let reveal_focus = !body.is_empty() && std::mem::take(state.reveal_focused_workspace);
     if reveal_navigation || reveal_focus {
@@ -476,7 +494,7 @@ pub(super) fn render_expanded(
                     &config.spaces,
                     workspace_load(endpoint, &workspace.workspace_id),
                 );
-                let height = (tokens.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
+                let height = row_heights[row_index].min(body.height);
                 if y.saturating_add(height) > body.bottom() {
                     break;
                 }
@@ -633,8 +651,10 @@ fn workspace_load<'a>(
 
 /// Workspace rows kept visible before the host stats give way.
 const MIN_LIST_ROWS_WITH_STATS: u16 = 4;
-/// A blank row, the machine name, then cpu and ram.
-const HOST_STATS_ROWS: u16 = 4;
+/// A blank row, the machine name, then cpu and ram, and a cache row when there is cache.
+fn host_stats_rows(stats: &crate::protocol::endpoint::EndpointHostStats) -> u16 {
+    4 + u16::from(stats.memory_cache_bytes > 0)
+}
 
 fn shown_host_stats(
     endpoints: &[ClientShellEndpoint],
@@ -648,10 +668,9 @@ fn shown_host_stats(
 }
 
 fn host_stats_height(endpoints: &[ClientShellEndpoint]) -> u16 {
-    let count = shown_host_stats(endpoints).count();
-    u16::try_from(count)
-        .unwrap_or(u16::MAX)
-        .saturating_mul(HOST_STATS_ROWS)
+    shown_host_stats(endpoints).fold(0u16, |height, (_, stats)| {
+        height.saturating_add(host_stats_rows(stats))
+    })
 }
 
 fn render_host_stats(
@@ -662,7 +681,8 @@ fn render_host_stats(
 ) {
     let mut y = area.y;
     for (label, stats) in shown_host_stats(endpoints) {
-        if y.saturating_add(HOST_STATS_ROWS) > area.bottom() {
+        let height = host_stats_rows(stats);
+        if y.saturating_add(height) > area.bottom() {
             break;
         }
         put_text(
@@ -677,10 +697,11 @@ fn render_host_stats(
         let memory = memory_permille(stats);
         let gib = |bytes: u64| bytes as f64 / f64::from(1u32 << 30);
         let rows = [
-            ("cpu", cpu, format!("{:>3}%", cpu / 10)),
+            ("cpu", cpu, 0, format!("{:>3}%", cpu / 10)),
             (
                 "ram",
                 memory,
+                memory_cache_permille(stats),
                 format!(
                     "{:.1}/{:.1}G",
                     gib(stats.memory_used_bytes),
@@ -688,35 +709,58 @@ fn render_host_stats(
                 ),
             ),
         ];
-        for (offset, (name, permille, value)) in rows.into_iter().enumerate() {
+        for (offset, (name, permille, cache_permille, value)) in rows.into_iter().enumerate() {
             render_usage_bar(
                 buffer,
                 Rect::new(area.x, y + 2 + offset as u16, area.width, 1),
                 name,
                 permille,
+                cache_permille,
                 &value,
                 palette,
             );
         }
-        y = y.saturating_add(HOST_STATS_ROWS);
+        // fork: the page cache the kernel drops first, drawn shaded after ram's used part.
+        if stats.memory_cache_bytes > 0 {
+            put_text(
+                buffer,
+                area.x.saturating_add(7),
+                y + 4,
+                area.width.saturating_sub(7),
+                &format!("+{:.1}G cache", gib(stats.memory_cache_bytes)),
+                Style::default()
+                    .fg(palette.overlay0)
+                    .add_modifier(Modifier::DIM),
+            );
+        }
+        y = y.saturating_add(height);
     }
 }
 
 fn memory_permille(stats: &crate::protocol::endpoint::EndpointHostStats) -> u32 {
-    if stats.memory_limit_bytes == 0 {
+    permille_of(stats.memory_used_bytes, stats.memory_limit_bytes)
+}
+
+fn memory_cache_permille(stats: &crate::protocol::endpoint::EndpointHostStats) -> u32 {
+    permille_of(stats.memory_cache_bytes, stats.memory_limit_bytes)
+}
+
+fn permille_of(bytes: u64, limit: u64) -> u32 {
+    if limit == 0 {
         return 0;
     }
-    let permille =
-        u128::from(stats.memory_used_bytes) * 1000 / u128::from(stats.memory_limit_bytes);
+    let permille = u128::from(bytes) * 1000 / u128::from(limit);
     u32::try_from(permille.min(1000)).unwrap_or(1000)
 }
 
-/// `   cpu ███░░░░░░░  23%`, coloured by how close the value is to its limit.
+/// `   cpu ███░░░░░░░  23%`, coloured by how close the value is to its limit; a
+/// `cache_permille` share follows the used part shaded (`▒`).
 fn render_usage_bar(
     buffer: &mut Buffer,
     rect: Rect,
     name: &str,
     permille: u32,
+    cache_permille: u32,
     value: &str,
     palette: &Palette,
 ) {
@@ -739,6 +783,10 @@ fn render_usage_bar(
     let filled = (u32::from(bar_width) * permille)
         .div_ceil(1000)
         .min(u32::from(bar_width)) as u16;
+    let cached = (u32::from(bar_width) * permille.saturating_add(cache_permille))
+        .div_ceil(1000)
+        .min(u32::from(bar_width)) as u16
+        - filled;
     let bar_x = rect.x.saturating_add(PREFIX);
     if bar_width > 0 {
         put_text(
@@ -753,8 +801,17 @@ fn render_usage_bar(
             buffer,
             bar_x.saturating_add(filled),
             rect.y,
-            bar_width - filled,
-            &"░".repeat(usize::from(bar_width - filled)),
+            cached,
+            &"▒".repeat(usize::from(cached)),
+            Style::default().fg(palette.overlay0),
+        );
+        let empty = bar_width - filled - cached;
+        put_text(
+            buffer,
+            bar_x.saturating_add(filled + cached),
+            rect.y,
+            empty,
+            &"░".repeat(usize::from(empty)),
             Style::default().fg(palette.surface1),
         );
     }

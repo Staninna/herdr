@@ -236,28 +236,38 @@ pub(crate) fn render_sidebar(
             .saturating_sub(WORKSPACE_HEADER_ROWS + 1),
     );
     hits.workspace_body = body;
-    let row_heights = entries
-        .iter()
-        .map(|entry| {
-            snapshot
-                .workspaces
-                .get(entry.index)
-                .map(|workspace| {
-                    workspace_rows(
-                        snapshot,
-                        workspace,
-                        displayed_workspace_status(snapshot, workspace, state.collapsed_groups),
-                        entry.indented,
-                        &config.spaces,
-                        None,
-                    )
-                    .len()
-                    .max(1)
-                    .min(u16::MAX as usize) as u16
-                })
-                .unwrap_or(1)
-        })
-        .collect::<Vec<_>>();
+    // fork: a workspace's height depends on the width its rows wrap in.
+    let row_heights_at = |width: u16| {
+        entries
+            .iter()
+            .map(|entry| {
+                snapshot
+                    .workspaces
+                    .get(entry.index)
+                    .map(|workspace| {
+                        let status =
+                            displayed_workspace_status(snapshot, workspace, state.collapsed_groups);
+                        let rows = workspace_rows(
+                            snapshot,
+                            workspace,
+                            status,
+                            entry.indented,
+                            &config.spaces,
+                            None,
+                        );
+                        workspace_height(
+                            &rows,
+                            entry,
+                            width,
+                            status,
+                            config.status_indicators,
+                            palette,
+                        )
+                    })
+                    .unwrap_or(1)
+            })
+            .collect::<Vec<_>>()
+    };
     let gaps = entries
         .iter()
         .enumerate()
@@ -267,6 +277,16 @@ pub(crate) fn render_sidebar(
                 .map_or(0, |next| u16::from(!next.indented) * config.spaces.row_gap)
         })
         .collect::<Vec<_>>();
+    let mut row_heights = row_heights_at(body.width);
+    // fork: a scrollbar narrows the list, so rows may wrap onto more lines; they only get
+    // taller, so the scrollbar stays.
+    if body.width > 1
+        && super::scroll::list_scroll_metrics(&row_heights, &gaps, body.height, 0)
+            .max_offset_from_bottom
+            > 0
+    {
+        row_heights = row_heights_at(body.width - 1);
+    }
     let mut metrics = super::scroll::list_scroll_metrics(
         &row_heights,
         &gaps,
@@ -314,7 +334,7 @@ pub(crate) fn render_sidebar(
             &config.spaces,
             None,
         );
-        let row_height = (rows.len().max(1).min(u16::MAX as usize) as u16).min(body.height);
+        let row_height = row_heights[entry_position].min(body.height);
         if y.saturating_add(row_height) > body.bottom() {
             break;
         }
@@ -803,6 +823,86 @@ pub(in crate::client::shell) fn format_memory(bytes: u64) -> String {
     }
 }
 
+/// Columns before a workspace's text: its first line after the tree branch or a space for
+/// the state icon, the lines after it under that text.
+fn workspace_line_prefix(entry: &WorkspaceEntry, line: usize) -> (&'static str, u16) {
+    match (entry.indented, line, entry.last_child) {
+        (true, 0, true) => ("   └─ ", 6),
+        (true, 0, false) => ("   ├─ ", 6),
+        (true, _, true) => ("        ", 8),
+        (true, _, false) => ("   │    ", 8),
+        (false, 0, _) => ("", 1),
+        (false, _, _) => ("", 3),
+    }
+}
+
+/// fork: a workspace's rows as the lines they wrap into in an area `width` wide.
+fn workspace_lines(
+    rows: &[Vec<crate::ui::ResolvedToken>],
+    entry: &WorkspaceEntry,
+    width: u16,
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+    focused: bool,
+    dragged: bool,
+    palette: &Palette,
+) -> Vec<Vec<ratatui::text::Span<'static>>> {
+    let highlighted = focused || dragged;
+    let workspace_style = Style::default()
+        .fg(if highlighted {
+            palette.text
+        } else {
+            palette.subtext0
+        })
+        .add_modifier(if highlighted {
+            Modifier::BOLD
+        } else {
+            Modifier::empty()
+        });
+    let secondary_style = Style::default().fg(if focused {
+        palette.mauve
+    } else {
+        palette.overlay0
+    });
+    // Two columns stay free on the right, as upstream leaves them.
+    let text_width =
+        |line| usize::from(width.saturating_sub(2 + workspace_line_prefix(entry, line).1));
+    rows.iter()
+        .enumerate()
+        .flat_map(|(row_index, row)| {
+            crate::ui::wrapped_token_lines(
+                row,
+                (
+                    status_icon(status, indicators),
+                    Style::default().fg(status_color(status, palette)),
+                ),
+                Style::default().fg(status_color(status, palette)),
+                workspace_style,
+                secondary_style,
+                Style::default().fg(palette.overlay1),
+                palette,
+                text_width(row_index),
+                text_width(1),
+            )
+        })
+        .collect()
+}
+
+/// fork: lines a workspace takes in an area `width` wide, its wrapped rows included.
+pub(in crate::client::shell) fn workspace_height(
+    rows: &[Vec<crate::ui::ResolvedToken>],
+    entry: &WorkspaceEntry,
+    width: u16,
+    status: crate::api::schema::AgentStatus,
+    indicators: crate::config::StatusIndicatorStyle,
+    palette: &Palette,
+) -> u16 {
+    let lines = workspace_lines(
+        rows, entry, width, status, indicators, false, false, palette,
+    );
+    lines.len().clamp(1, usize::from(u16::MAX)) as u16
+}
+
 pub(in crate::client::shell) fn render_workspace_rows(
     buffer: &mut Buffer,
     area: Rect,
@@ -816,67 +916,24 @@ pub(in crate::client::shell) fn render_workspace_rows(
     dragged: bool,
     palette: &Palette,
 ) {
-    for (row_index, row) in rows.iter().enumerate() {
-        let y = area.y + row_index as u16;
+    let lines = workspace_lines(
+        &rows, entry, area.width, status, indicators, focused, dragged, palette,
+    );
+    for (line_index, spans) in lines.into_iter().enumerate() {
+        let y = area.y + line_index as u16;
         if y >= area.bottom() {
             break;
         }
-        let mut x = area.x;
-        if entry.indented {
-            let prefix = if row_index == 0 {
-                if entry.last_child {
-                    "   └─ "
-                } else {
-                    "   ├─ "
-                }
-            } else if entry.last_child {
-                "        "
-            } else {
-                "   │    "
-            };
-            x = put_segment(
-                buffer,
-                x,
-                y,
-                area.right(),
-                prefix,
-                Style::default().fg(palette.overlay0),
-            );
-        } else if row_index == 0 {
-            x = x.saturating_add(1);
-        } else {
-            x = x.saturating_add(3);
-        }
-        let highlighted = focused || dragged;
-        let workspace_style = Style::default()
-            .fg(if highlighted {
-                palette.text
-            } else {
-                palette.subtext0
-            })
-            .add_modifier(if highlighted {
-                Modifier::BOLD
-            } else {
-                Modifier::empty()
-            });
-        let secondary_style = Style::default().fg(if focused {
-            palette.mauve
-        } else {
-            palette.overlay0
-        });
-        let spans = crate::ui::resolved_token_spans(
-            row,
-            (
-                status_icon(status, indicators),
-                Style::default().fg(status_color(status, palette)),
-            ),
-            Style::default().fg(status_color(status, palette)),
-            workspace_style,
-            secondary_style,
-            Style::default().fg(palette.overlay1),
-            palette,
-            area.right().saturating_sub(2).saturating_sub(x) as usize,
+        let (prefix, prefix_width) = workspace_line_prefix(entry, line_index);
+        put_segment(
+            buffer,
+            area.x,
+            y,
+            area.right(),
+            prefix,
+            Style::default().fg(palette.overlay0),
         );
+        let x = area.x.saturating_add(prefix_width);
         Paragraph::new(Line::from(spans)).render(
             Rect::new(x, y, area.right().saturating_sub(2).saturating_sub(x), 1),
             buffer,

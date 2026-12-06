@@ -46,14 +46,20 @@ short on memory. Release binaries come from CI, not from local builds.
   the bincode client snapshot, so a fork server needs a fork client and the reverse.
 - **Host stats.** Every 5 seconds the server sends `endpoint.host-stats.v1` with the
   CPU and memory of the nearest memory-limited cgroup above it (or the whole host).
+  Memory in use leaves out page cache the kernel drops first (the cgroup's
+  `inactive_file`, or `MemAvailable - MemFree` host-wide), sent apart as
+  `memory_cache_bytes` and drawn shaded in the ram bar with a `+N.NG cache` row.
   The client shows it under each remote machine in the sidebar, never for Local.
   Stock clients ignore the message.
 - **Workspace memory.** The same message lists, per workspace, the memory and OOM kills
-  of the cgroups its pane processes run in, other than the server's own (such as an agent
-  started in a `claude-*.scope` of its own). The sidebar shows them as the `$mem` and `$oom`
-  tokens of a remote workspace.
-- **Default space row.** `state_icon workspace $need $ci $oom $mem`, then upstream's second
-  row. `$ci` is the workspace's own `ci` token, else one of its agents' (a CI watcher
+  of the cgroups its pane processes run in (without their `inactive_file` cache), such as
+  an agent started in a `claude-*.scope` of its own; a process in the server's own cgroup,
+  such as a plain shell, counts by its own `RssAnon + RssShmem`. The sidebar shows them as
+  the `$mem` and `$oom` tokens of a remote workspace.
+- **Default space rows.** `state_icon workspace`, then `$need $ci $oom $mem` on a row of their
+  own (left out when all are empty), then upstream's `branch git_status`. A space row too wide
+  for the sidebar wraps onto more lines under the workspace's text instead of being cut with
+  `…`. `$ci` is the workspace's own `ci` token, else one of its agents' (a CI watcher
   can set `ci <eta>` on its pane while a pipeline runs); `✓` and `✗` colour it.
   `$need` is the workspace's own `need` token, such as `ask×2` for questions that wait
   on the user, set over the API.

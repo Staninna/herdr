@@ -274,6 +274,177 @@ pub(crate) fn resolved_token_spans(
     spans
 }
 
+/// fork: a space row laid out over as many lines as `first_width` (its first line) and
+/// `rest_width` (each line after it) need, instead of cutting tokens with `…`. A token that
+/// doesn't fit the current line starts the next one, without a separator; one longer than a
+/// whole line flows on at word boundaries, and a word longer than a line breaks anywhere.
+pub(crate) fn wrapped_token_lines(
+    resolved: &[ResolvedToken],
+    state_icon: (&str, Style),
+    state_text_style: Style,
+    workspace_style: Style,
+    secondary_style: Style,
+    custom_style: Style,
+    palette: &Palette,
+    first_width: usize,
+    rest_width: usize,
+) -> Vec<Vec<Span<'static>>> {
+    let spans = |tokens: &[ResolvedToken], width: usize| {
+        resolved_token_spans(
+            tokens,
+            state_icon,
+            state_text_style,
+            workspace_style,
+            secondary_style,
+            custom_style,
+            palette,
+            width,
+        )
+    };
+    // Too narrow to wrap into anything readable: one truncated line, as upstream draws it.
+    if rest_width < MIN_WRAP_WIDTH {
+        return vec![spans(resolved, first_width)];
+    }
+    let mut flow = Flow {
+        lines: vec![Vec::new()],
+        used: 0,
+        first_width,
+        rest_width,
+    };
+    let separator_style = Style::default().fg(palette.overlay0);
+    let mut previous: Option<&ResolvedToken> = None;
+    for token in resolved {
+        let cells = cells_of(&spans(std::slice::from_ref(token), usize::MAX));
+        let width = cells_width(&cells);
+        if width == 0 {
+            continue;
+        }
+        let separator: Vec<Cell> = match previous.replace(token) {
+            Some(previous) if flow.used > 0 => tokens::separator(previous, token)
+                .chars()
+                .map(|c| (c, separator_style))
+                .collect(),
+            _ => Vec::new(),
+        };
+        if cells_width(&separator) + width <= flow.room() {
+            flow.push(&separator);
+            flow.push(&cells);
+        } else if width <= rest_width && flow.used > 0 {
+            flow.newline();
+            flow.push(&cells);
+        } else {
+            let mut start = 0;
+            for word in cells.split(|(c, _)| *c == ' ') {
+                // Before the first word the separator, before the others the space the split took.
+                let gap = match start {
+                    0 => separator.as_slice(),
+                    _ => &cells[start - 1..start],
+                };
+                // A word no line can hold starts where the line has room, not on a line of its own.
+                let (gap_width, word_width) = (cells_width(gap), cells_width(word));
+                if flow.used > 0 {
+                    if gap_width + word_width <= flow.room()
+                        || (word_width > rest_width && gap_width < flow.room())
+                    {
+                        flow.push(gap);
+                    } else {
+                        flow.newline();
+                    }
+                }
+                flow.push_breaking(word);
+                start += word.len() + 1;
+            }
+        }
+    }
+    flow.lines.into_iter().map(|line| spans_of(&line)).collect()
+}
+
+/// Narrowest line [`wrapped_token_lines`] wraps into.
+const MIN_WRAP_WIDTH: usize = 4;
+
+type Cell = (char, Style);
+
+struct Flow {
+    lines: Vec<Vec<Cell>>,
+    used: usize,
+    first_width: usize,
+    rest_width: usize,
+}
+
+impl Flow {
+    fn room(&self) -> usize {
+        let width = if self.lines.len() == 1 {
+            self.first_width
+        } else {
+            self.rest_width
+        };
+        width.saturating_sub(self.used)
+    }
+
+    fn newline(&mut self) {
+        self.lines.push(Vec::new());
+        self.used = 0;
+    }
+
+    fn push(&mut self, cells: &[Cell]) {
+        self.used += cells_width(cells);
+        self.lines
+            .last_mut()
+            .expect("a flow has a line")
+            .extend_from_slice(cells);
+    }
+
+    /// Puts `word` on the current line, carrying what doesn't fit to the next lines.
+    fn push_breaking(&mut self, mut word: &[Cell]) {
+        while !word.is_empty() {
+            let mut width = 0;
+            let fits = word
+                .iter()
+                .take_while(|(c, _)| {
+                    width += cell_width(*c);
+                    width <= self.room()
+                })
+                .count();
+            let fits = match fits {
+                0 if self.used > 0 => {
+                    self.newline();
+                    continue;
+                }
+                0 => 1,
+                fits => fits,
+            };
+            self.push(&word[..fits]);
+            word = &word[fits..];
+            if !word.is_empty() {
+                self.newline();
+            }
+        }
+    }
+}
+
+fn cell_width(c: char) -> usize {
+    unicode_width::UnicodeWidthChar::width(c).unwrap_or(0)
+}
+
+fn cells_width(cells: &[Cell]) -> usize {
+    cells.iter().map(|(c, _)| cell_width(*c)).sum()
+}
+
+fn cells_of(spans: &[Span<'_>]) -> Vec<Cell> {
+    spans
+        .iter()
+        .flat_map(|span| span.content.chars().map(move |c| (c, span.style)))
+        .collect()
+}
+
+/// Cells back into spans, one per run of a style.
+fn spans_of(cells: &[Cell]) -> Vec<Span<'static>> {
+    cells
+        .chunk_by(|a, b| a.1 == b.1)
+        .map(|run| Span::styled(run.iter().map(|(c, _)| c).collect::<String>(), run[0].1))
+        .collect()
+}
+
 fn apply_token_style(mut style: Style, patch: crate::config::SidebarTokenStyle) -> Style {
     if let Some(foreground) = patch.fg {
         style = style.fg(foreground.ratatui());
