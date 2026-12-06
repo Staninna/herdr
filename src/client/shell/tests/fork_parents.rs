@@ -188,7 +188,7 @@ fn remote_ram_shows_cache_apart_and_long_workspaces_wrap() {
         memory_bytes: 3 << 30,
         oom_kills: 0,
         cpu_permille: 375,
-        cpu_usage_usec: 0,
+        cpu_sources: Vec::new(),
     }];
     assert!(state.set_endpoint_host_stats(&remote, stats));
     let text = rendered_text(&mut state);
